@@ -3,8 +3,8 @@
 The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
 of the services to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
 **Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
-charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo, and runs the
-organization's shared pipeline.
+charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo and the checks that keep them
+honest, and runs the organization's shared pipeline.
 
 ## What this repository holds
 
@@ -18,6 +18,8 @@ organization's shared pipeline.
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 15 values) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
 |---|---|---|---|
@@ -174,7 +176,10 @@ is done after the first deploy and written into this section (what was measured,
 
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
-request and push. The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
+request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
+against the Kubernetes schemas, the 15 refusals of the values schema, valid provisioning files, and the rules of the stack (ClusterIP only,
+no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
+The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
 as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and rolls the release back when it fails
 (ADR-047, ADR-048). By hand, the deploy is what the workflow runs:

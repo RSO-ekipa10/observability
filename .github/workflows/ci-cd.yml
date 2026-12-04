@@ -2,8 +2,8 @@
 # when it runs and with which inputs. No code and no image here, only a Helm chart around an official one, so
 # build-image is false: no Node.js steps, no image build or push, no image values for the chart.
 #   pull request   "pipeline / test": workflow lint, Helm 4, chart lint and schema check (dev and prod values), prod
-#                  values free of local addresses
-#   push to main   the same checks; with deploy: false nothing is installed
+#                  values free of local addresses; "chart-rules / test": the checks of this stack (chart-ci.yml)
+#   push to main   the same checks, "pipeline" only after "chart-rules" passed; with deploy: false nothing is installed
 #   manual run     only with deploy on: redeploy or roll back to the chart of an earlier commit of main (input "sha")
 name: ci-cd
 
@@ -31,6 +31,10 @@ concurrency:
 jobs:
   pipeline:
     # Job id "pipeline" calling the job "test" gives the check name "pipeline / test", which the branch ruleset requires.
+    needs: chart-rules
+    # Only a push needs chart-rules to have passed; on a pull request this job runs either way (both checks are reported)
+    # and a manual run skips chart-rules.
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.chart-rules.result == 'success') }}
     permissions:
       contents: read
       id-token: write # Azure login (OIDC) in the deploy job
@@ -49,3 +53,11 @@ jobs:
       azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       # KEY=value lines that become the Secret observability-env in the namespace monitoring.
       app-env: ${{ secrets.OBSERVABILITY_ENV }}
+
+  chart-rules:
+    # The checks of this stack, in chart-ci.yml; its job id test gives the check "chart-rules / test".
+    # Skipped on a manual run, which only redeploys.
+    if: github.event_name != 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/chart-ci.yml
