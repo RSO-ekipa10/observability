@@ -1,8 +1,8 @@
 # observability
 
-The logging stack (REQ-19) of **Chance**, for one small AKS node: **Loki** stores the JSON logs of the services (ADR-035).
-There is no code here: the repository is a Helm chart that wraps the official Loki chart, adds a NetworkPolicy and a
-smoke test, and runs the organization's shared pipeline.
+The logging stack (REQ-19) of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs of the services to
+**Loki**, which stores them (ADR-035). There is no code here: the repository is a Helm chart that wraps the official
+Fluent Bit and Loki charts, adds a NetworkPolicy and a smoke test, and runs the organization's shared pipeline.
 
 ## What this repository holds
 
@@ -14,6 +14,7 @@ smoke test, and runs the organization's shared pipeline.
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
 |---|---|---|---|
+| Fluent Bit | `fluent-bit` 0.58.3 (`fluent.github.io/helm-charts`) | 5.1.3 | `cr.fluentbit.io/fluent/fluent-bit` |
 | Loki | `loki` 21.2.1 (`grafana-community.github.io/helm-charts`) | 3.7.9 | `docker.io/grafana/loki` |
 
 The `loki` chart of `grafana/helm-charts` is now the Grafana Enterprise Logs chart; the Grafana Loki chart continues in
@@ -59,3 +60,5 @@ then `helm test observability -n monitoring --timeout 2m --logs`.
 2. **A network policy engine.** The NetworkPolicy of this chart does nothing without one (chosen at cluster creation); check at M1.
 3. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
+4. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file there.
+5. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.

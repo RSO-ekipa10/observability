@@ -18,6 +18,18 @@
       },
       "required": ["image"]
     },
+    "fluent-bit": {
+      "type": "object",
+      "properties": {
+        "fullnameOverride": { "const": "fluent-bit", "description": "The name that the NetworkPolicy of Loki admits" },
+        "config": {
+          "type": "object",
+          "properties": {
+            "outputs": { "type": "string", "pattern": "Name\\s+loki", "description": "The logs go to Loki" }
+          }
+        }
+      }
+    },
     "loki": {
       "type": "object",
       "properties": {

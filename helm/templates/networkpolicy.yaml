@@ -3,7 +3,7 @@
 # client. A person using kubectl port-forward is not filtered (it enters through the node's container runtime).
 # Needs a policy engine in the cluster, otherwise the objects do nothing.
 #
-# Loki (3100): the log shipper pushes, the query front end reads. Both are matched by app name.
+# Loki (3100): the Fluent Bit Pods push.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,10 +18,8 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values: ["fluent-bit", "grafana"]
+            matchLabels:
+              app.kubernetes.io/name: fluent-bit
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}

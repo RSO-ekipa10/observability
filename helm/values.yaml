@@ -1,8 +1,8 @@
 # Defaults, which are the prod sizes: one small node (README, "Sizing"). values-dev.yaml and values-prod.yaml override
 # them. The chart builds no image of its own, so the pipeline passes no image values.
 #
-# Everything under `loki` is the official Loki chart's values (list them with `helm show values
-# charts/loki-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
+# Everything under `fluent-bit` and `loki` is that official chart's values (list them with `helm show values
+# charts/<name>-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
 # belong to this chart. Everything runs in the namespace `monitoring`.
 
 # Who may connect inside the namespace. Off here, on in values-prod.yaml.
@@ -12,6 +12,74 @@ networkPolicy:
 # Image of the `helm test` Pod, pinned by tag and digest.
 smokeTest:
   image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fluent Bit: a DaemonSet (one Pod per node) that tails the container logs of the namespaces prod and monitoring, parses
+# the JSON line of each service, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
+fluent-bit:
+  fullnameOverride: fluent-bit
+  image:
+    tag: 5.1.3
+    digest: sha256:c5542543523c9678398dd78d927c05e8425ec15b038f226b67b3b019b1a70845
+  # One Pod per node needs little: 16Mi is the request, 96Mi the ceiling for a burst of logs.
+  resources:
+    requests:
+      cpu: 25m
+      memory: 16Mi
+    limits:
+      memory: 96Mi
+  flush: 5
+  testFramework:
+    enabled: false
+  config:
+    inputs: |
+      [INPUT]
+          Name tail
+          # File names are <pod>_<namespace>_<container>-<id>.log. To collect another namespace, add its pattern here.
+          # Fluent Bit's own log is left out (it would log what it ships).
+          Path /var/log/containers/*_prod_*.log,/var/log/containers/*_monitoring_*.log
+          Exclude_Path /var/log/containers/*_monitoring_fluent-bit-*.log
+          # containerd (AKS) writes the CRI format, Docker the json-file format; both are read.
+          multiline.parser docker, cri
+          Tag kube.*
+          Mem_Buf_Limit 5MB
+          Skip_Long_Lines On
+          Refresh_Interval 10
+          # Remembers how far each file was read, so a restart of the Pod loses and repeats nothing.
+          DB /var/log/flb_kube.db
+          DB.sync normal
+    filters: |
+      [FILTER]
+          Name kubernetes
+          Match kube.*
+          Kube_URL https://kubernetes.default.svc:443
+          # A line that is a JSON object becomes the fields of the record (level, msg, tenantId, correlationId, ...).
+          # A line that is not JSON (a stack trace, a start-up banner) stays as the text field "log".
+          Merge_Log On
+          Keep_Log Off
+          Labels On
+          Annotations Off
+          K8S-Logging.Parser Off
+          K8S-Logging.Exclude Off
+      [FILTER]
+          # Lifts the Kubernetes metadata to the top of the record (k8s_pod_name, k8s_labels, ...), so the output can name it.
+          Name nest
+          Match kube.*
+          Operation lift
+          Nested_under kubernetes
+          Add_prefix k8s_
+    outputs: |
+      [OUTPUT]
+          Name loki
+          Match kube.*
+          Host loki
+          Port 3100
+          # Few, stable labels: Loki indexes the labels only, so a label with many values (a correlation id) would make one
+          # stream per value. namespace and app say where a line comes from, tenant is the JSON field tenantId (the label
+          # is left out of a line without it). The rest of the line, correlationId included, is searched, not indexed.
+          Labels job=fluent-bit, namespace=$k8s_namespace_name, app=$k8s_labels['app.kubernetes.io/name'], tenant=$tenantId
+          Remove_Keys k8s_labels,k8s_namespace_name,k8s_pod_id,k8s_docker_id,k8s_container_hash,k8s_container_image,k8s_host
+          Line_Format json
 
 # ---------------------------------------------------------------------------------------------------------------
 # Loki: single binary (all targets in one process), filesystem storage on one small claim, three days of retention.
