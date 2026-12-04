@@ -1,3 +1,4 @@
 # Prod values that hold a local address on purpose (the shared pipeline's check "Prod values hold no local address").
 # One "KEY.PATH REASON" per line. Each address is a listen address or a call inside the Pod itself, never a peer service.
 fluent-bit.config.service the chart's default [SERVICE] block makes Fluent Bit's HTTP server listen on all interfaces of its own Pod (HTTP_Listen 0.0.0.0), for the health and metrics endpoints
+prometheus.scrapeConfigs.prometheus.static_configs[0].targets[0] Prometheus scrapes its own metrics through the loopback address of its own Pod (localhost:9090)

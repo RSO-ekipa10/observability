@@ -59,6 +59,31 @@
         "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
         "gateway": { "type": "object", "properties": { "enabled": { "const": false } } }
       }
+    },
+    "prometheus": {
+      "type": "object",
+      "properties": {
+        "alertmanager": { "type": "object", "properties": { "enabled": { "const": false, "description": "The server only, no extra Pods (ADR-036)" } } },
+        "prometheus-pushgateway": { "type": "object", "properties": { "enabled": { "const": false } } },
+        "prometheus-node-exporter": { "type": "object", "properties": { "enabled": { "const": false } } },
+        "kube-state-metrics": { "type": "object", "properties": { "enabled": { "const": false } } },
+        "server": {
+          "type": "object",
+          "properties": {
+            "fullnameOverride": { "const": "prometheus-server", "description": "The Service prometheus-server:80 that the smoke test uses" },
+            "retention": { "type": "string", "pattern": "^[0-9]+[mhdwy]$", "description": "Short on purpose (README, Sizing)" },
+            "service": { "type": "object", "properties": { "type": { "const": "ClusterIP" } } },
+            "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
+            "persistentVolume": {
+              "type": "object",
+              "properties": {
+                "enabled": { "const": true },
+                "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

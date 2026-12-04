@@ -1,6 +1,6 @@
 apiVersion: v2
 name: observability
-description: Logging of Chance on one small node. Fluent Bit ships the services' container logs to Loki, which stores them; the official charts are pinned, vendored dependencies, next to a NetworkPolicy and a smoke test.
+description: Logging and metrics of Chance on one small node. Fluent Bit ships the services' container logs to Loki, which stores them, and one Prometheus server scrapes the Pods' metrics; the official charts are pinned, vendored dependencies, next to a NetworkPolicy and a smoke test.
 type: application
 # Bump on every change to the chart. appVersion labels this chart's own releases; each component has its own version.
 version: 0.1.0
@@ -15,3 +15,8 @@ dependencies:
   - name: loki
     version: 21.2.1
     repository: https://grafana-community.github.io/helm-charts
+  # Prometheus 3.16.0, the server only: Alertmanager, Pushgateway, node exporter and kube-state-metrics are switched off in
+  # values.yaml (ADR-036: no operator stack).
+  - name: prometheus
+    version: 29.47.1
+    repository: https://prometheus-community.github.io/helm-charts

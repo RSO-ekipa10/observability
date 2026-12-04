@@ -1,7 +1,7 @@
 # Defaults, which are the prod sizes: one small node (README, "Sizing"). values-dev.yaml and values-prod.yaml override
 # them. The chart builds no image of its own, so the pipeline passes no image values.
 #
-# Everything under `fluent-bit` and `loki` is that official chart's values (list them with `helm show values
+# Everything under `fluent-bit`, `loki` and `prometheus` is that official chart's values (list them with `helm show values
 # charts/<name>-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
 # belong to this chart. Everything runs in the namespace `monitoring`.
 
@@ -21,6 +21,11 @@ fluent-bit:
   image:
     tag: 5.1.3
     digest: sha256:c5542543523c9678398dd78d927c05e8425ec15b038f226b67b3b019b1a70845
+  # Its own metrics (records read, shipped, retried), found by the same three annotations as the services'.
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "2020"
+    prometheus.io/path: /api/v1/metrics/prometheus
   # One Pod per node needs little: 16Mi is the request, 96Mi the ceiling for a burst of logs.
   resources:
     requests:
@@ -190,3 +195,107 @@ loki:
     replicas: 0
   bloomGateway:
     replicas: 0
+
+# ---------------------------------------------------------------------------------------------------------------
+# Prometheus: the server only (ADR-036). No Alertmanager, no Pushgateway, no node exporter, no
+# kube-state-metrics: each would be one more Pod on a node with no room to spare.
+prometheus:
+  alertmanager:
+    enabled: false
+  prometheus-pushgateway:
+    enabled: false
+  prometheus-node-exporter:
+    enabled: false
+  kube-state-metrics:
+    enabled: false
+  configmapReload:
+    prometheus:
+      image:
+        tag: v0.95.2
+        digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+      resources:
+        requests:
+          cpu: 5m
+          memory: 16Mi
+        limits:
+          memory: 32Mi
+  server:
+    # The Service prometheus-server:80 that the smoke test uses.
+    fullnameOverride: prometheus-server
+    image:
+      tag: v3.16.0
+      digest: sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
+    global:
+      # 30 s halves the stored samples against the default 15 s; a 5-minute rate still has ten points.
+      scrape_interval: 30s
+      scrape_timeout: 10s
+      evaluation_interval: 30s
+    # Three days or 1 GB, whichever comes first (README, "Sizing").
+    retention: 3d
+    retentionSize: 1GB
+    persistentVolume:
+      enabled: true
+      size: 2Gi
+    # About 4 000 series are expected (README, "Sizing"), well within this request.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 384Mi
+  # What is scraped: Prometheus itself; every Pod that carries the annotations prometheus.io/scrape="true",
+  # prometheus.io/port and prometheus.io/path (Fluent Bit, and the services on port 9464); and the containers' memory,
+  # CPU and network from the node's cAdvisor, kept to four series. Every other job of the chart is off.
+  scrapeConfigs:
+    prometheus:
+      enabled: true
+    kubernetes-pods:
+      enabled: true
+      # Replaces the chart's list: only the annotation-driven steps and the three labels below are kept.
+      relabel_configs:
+        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+          action: keep
+          regex: "true"
+        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+          action: replace
+          target_label: __metrics_path__
+          regex: (.+)
+        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+          action: replace
+          regex: (\d+);((([0-9]+?)(\.|$)){4})
+          replacement: $2:$1
+          target_label: __address__
+        - source_labels: [__meta_kubernetes_pod_phase]
+          action: drop
+          regex: Pending|Succeeded|Failed|Completed
+        - source_labels: [__meta_kubernetes_namespace]
+          target_label: namespace
+        - source_labels: [__meta_kubernetes_pod_name]
+          target_label: pod
+        # `service` is the chart name that every service chart puts on its Pods.
+        - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+          target_label: service
+    kubernetes-nodes-cadvisor:
+      enabled: true
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          action: keep
+          regex: container_(memory_working_set_bytes|cpu_usage_seconds_total|network_receive_bytes_total|network_transmit_bytes_total)
+        # Drops the series of the cgroup as a whole (empty container label).
+        - source_labels: [container]
+          action: drop
+          regex: ""
+    kubernetes-api-servers:
+      enabled: false
+    kubernetes-nodes:
+      enabled: false
+    kubernetes-service-endpoints:
+      enabled: false
+    kubernetes-service-endpoints-slow:
+      enabled: false
+    prometheus-pushgateway:
+      enabled: false
+    kubernetes-services:
+      enabled: false
+    kubernetes-pods-slow:
+      enabled: false
