@@ -1,0 +1,32 @@
+{{- if .Values.networkPolicy.enabled }}
+# Ingress only: nothing from another namespace gets in, and the smoke test Pod of this release is the one other
+# client. A person using kubectl port-forward is not filtered (it enters through the node's container runtime).
+# Needs a policy engine in the cluster, otherwise the objects do nothing.
+#
+# Loki (3100): the log shipper pushes, the query front end reads. Both are matched by app name.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: loki
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["fluent-bit", "grafana"]
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: smoke-test
+      ports:
+        - port: 3100
+          protocol: TCP
+{{- end }}

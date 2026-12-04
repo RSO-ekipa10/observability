@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "Values of the observability chart",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": { "type": "object" },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
+    "smokeTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$", "description": "Pinned by digest" }
+      },
+      "required": ["image"]
+    },
+    "loki": {
+      "type": "object",
+      "properties": {
+        "fullnameOverride": { "const": "loki", "description": "Keeps the Service name loki:3100 that the clients and the smoke test use" },
+        "deploymentMode": { "const": "SingleBinary", "description": "One process (ADR-035)" },
+        "loki": {
+          "type": "object",
+          "properties": {
+            "auth_enabled": { "const": false, "description": "The clients send no tenant header" },
+            "storage": { "type": "object", "properties": { "type": { "const": "filesystem" } } }
+          }
+        },
+        "singleBinary": {
+          "type": "object",
+          "properties": {
+            "replicas": { "const": 1 },
+            "service": { "type": "object", "properties": { "type": { "const": "ClusterIP" } } },
+            "persistence": {
+              "type": "object",
+              "properties": {
+                "enabled": { "const": true, "description": "Without a claim the logs are lost at every restart" },
+                "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
+              }
+            }
+          }
+        },
+        "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
+        "gateway": { "type": "object", "properties": { "enabled": { "const": false } } }
+      }
+    }
+  }
+}

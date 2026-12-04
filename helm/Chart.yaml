@@ -1,0 +1,13 @@
+apiVersion: v2
+name: observability
+description: Logging of Chance on one small node. Loki stores the services' container logs; the official chart is a pinned, vendored dependency, next to a NetworkPolicy and a smoke test.
+type: application
+# Bump on every change to the chart. appVersion labels this chart's own releases; each component has its own version.
+version: 0.1.0
+appVersion: "0.1.0"
+dependencies:
+  # One exact version, never a range; the packaged chart is committed in charts/, so the pipeline needs no network.
+  # Loki 3.7.9, from grafana-community: the loki chart in grafana/helm-charts is now the Grafana Enterprise Logs chart.
+  - name: loki
+    version: 21.2.1
+    repository: https://grafana-community.github.io/helm-charts
