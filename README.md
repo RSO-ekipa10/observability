@@ -51,7 +51,7 @@ is an assumption `[assumed]`.
 | Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); the buffer of the tail input is 5 MB; the limit allows a burst of lines |
 | Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
 | Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are expected for the services `[assumed]`; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
-| Grafana | 50m | 256 Mi | 512 Mi | none | 420 MiB in use in the demo, 365 MiB with the plugin preinstall switched off (Grafana 13 installs 16 bundled plugins at start); more than the request, 90 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
+| Grafana | 50m | 256 Mi | 512 Mi | none | 371 MiB in use in the demo with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, which takes it to 419 to 440 MiB); more than the request, 140 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
 | **Sum** | 180m | **512 Mi** | 1 408 Mi | 4 GiB | |
 
 Total requests with what is already there: 1 680 + 512 + 512 = **2 704 Mi of about 5.3 GiB** (about 50 %), so the stack fits on one

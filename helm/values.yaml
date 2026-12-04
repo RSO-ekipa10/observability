@@ -331,8 +331,8 @@ grafana:
     port: 80
   persistence:
     enabled: false
-  # The demo used 420 MiB (365 MiB without the plugin preinstall), so the request is below it and the limit is the margin (README,
-  # "Sizing"); measure again at M1.
+  # The demo used 371 MiB with the plugin preinstall disabled (419 to 440 MiB without that), so the request is below it and
+  # the limit is the margin (README, "Sizing"); the real use is measured on the cluster.
   resources:
     requests:
       cpu: 50m
@@ -401,6 +401,9 @@ grafana:
       configMap: chance-alerting
       readOnly: true
   grafana.ini:
+    # Grafana 13 downloads 16 bundled plugins at start and keeps them in memory; the dashboards use none of them.
+    plugins:
+      preinstall_disabled: true
     analytics:
       reporting_enabled: false
       check_for_updates: false

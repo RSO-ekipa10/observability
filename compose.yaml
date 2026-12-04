@@ -98,3 +98,4 @@ services:
       GF_LOG_MODE: console
       GF_LOG_CONSOLE_FORMAT: json
       GF_SMTP_ENABLED: "false" # no mail server: alerts show as Firing and are not sent
+      GF_PLUGINS_PREINSTALL_DISABLED: "true" # skip the download of 16 bundled plugins at start; the dashboards need none
