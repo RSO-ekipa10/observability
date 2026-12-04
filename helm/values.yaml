@@ -359,6 +359,22 @@ grafana:
           editable: false
           jsonData:
             maxLines: 1000
+  # The dashboards are the files in helm/dashboards/, put into the ConfigMap chance-dashboards by templates/dashboards.yaml.
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: chance
+          orgId: 1
+          folder: Chance
+          type: file
+          disableDeletion: true
+          allowUiUpdates: false
+          updateIntervalSeconds: 60
+          options:
+            path: /var/lib/grafana/dashboards/chance
+  dashboardsConfigMaps:
+    chance: chance-dashboards
   grafana.ini:
     analytics:
       reporting_enabled: false

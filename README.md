@@ -13,6 +13,7 @@ charts, adds NetworkPolicies and a smoke test, and runs the organization's share
 | [`helm/charts/`](helm/charts/) | The four packaged official charts, committed, so the pipeline needs no network for them |
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
+| [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
 |---|---|---|---|
@@ -70,8 +71,10 @@ kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localh
 
 Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
 `observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
--o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned; Prometheus and
-Loki can also be reached the same way (`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
+-o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
+folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route) and
+`Logs` (filter by namespace, service and tenant, type a correlation id). Prometheus and Loki can also be reached the same way
+(`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
 
 ## How the services hook in
 
@@ -93,6 +96,27 @@ What the stack does with them:
   the scrape job), `namespace` and `pod`. Queries group by `service`.
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
+
+## REQ-20: one documented optimization based on the metrics
+
+The requirement asks that the collected metrics are used to make something faster, and that this is shown. It needs real traffic, so it
+is done after the first deploy and written into this section (what was measured, what changed, the measurement after). The method:
+
+1. **Generate load.** A k6 (or `hey`) script against the gateway at a fixed rate (for example 20 requests a second for 10 minutes, two
+   tenants), the same before and after. Note the start and end time.
+2. **Find the slowest thing.** Dashboard `RED of one service`, each service in turn, range = the test: the table *Slowest routes* is the
+   95th percentile per route over the range, the panel *Duration* shows p50, p95 and p99. Pick the route with the worst p95 **and** a
+   real share of the traffic; a slow route nobody calls is not worth it. Read *Errors* by route too (a high p95 that comes from a timeout
+   on a dependency is a different problem) and the memory and CPU row of the overview (a Pod near its limit throttles).
+3. **Find where the time goes.** Dashboard `Logs`, same range, the service and the `correlationId` of one slow request: the lines show
+   which calls it made and how long each took (`responseTime`). Look for the same query repeated per row (N+1), a call in a loop, a
+   missing index (`EXPLAIN` on the statement) or a synchronous call that could be an event.
+4. **Change one thing**, in one pull request whose description names the metric it moves: a missing index on the ledger or a read
+   model, an HTTP call replaced by a local copy of the data, a connection pool size, a cache on a read route, or a request or limit that
+   throttles the Pod (CPU throttling shows as a flat p95 under load).
+5. **Measure again** with the same load and the same range length; record the numbers and attach the two dashboard screenshots.
+6. **Write it here**: route, p95 and p99 before and after, the error share, the change, the commit. Until then this section is the
+   method only and the optimization is not done.
 
 ## Deploy
 
