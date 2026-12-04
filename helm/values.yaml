@@ -26,7 +26,7 @@ fluent-bit:
     prometheus.io/scrape: "true"
     prometheus.io/port: "2020"
     prometheus.io/path: /api/v1/metrics/prometheus
-  # One Pod per node needs little: 16Mi is the request, 96Mi the ceiling for a burst of logs.
+  # Small on purpose: 16Mi requested, 96Mi as the ceiling for a burst of lines.
   resources:
     requests:
       cpu: 25m
@@ -40,17 +40,17 @@ fluent-bit:
     inputs: |
       [INPUT]
           Name tail
-          # File names are <pod>_<namespace>_<container>-<id>.log. To collect another namespace, add its pattern here.
-          # Fluent Bit's own log is left out (it would log what it ships).
+          # The kubelet names the files <pod>_<namespace>_<container>-<id>.log; one pattern per namespace read.
+          # Excluding Fluent Bit's own log keeps it from shipping what it writes about shipping.
           Path /var/log/containers/*_prod_*.log,/var/log/containers/*_monitoring_*.log
           Exclude_Path /var/log/containers/*_monitoring_fluent-bit-*.log
-          # containerd (AKS) writes the CRI format, Docker the json-file format; both are read.
+          # AKS runs containerd (CRI lines); json-file lines from Docker parse too.
           multiline.parser docker, cri
           Tag kube.*
           Mem_Buf_Limit 5MB
           Skip_Long_Lines On
           Refresh_Interval 10
-          # Remembers how far each file was read, so a restart of the Pod loses and repeats nothing.
+          # Read offsets survive a restart of the Pod: no line is lost or sent twice.
           DB /var/log/flb_kube.db
           DB.sync normal
     filters: |
@@ -58,8 +58,8 @@ fluent-bit:
           Name kubernetes
           Match kube.*
           Kube_URL https://kubernetes.default.svc:443
-          # A line that is a JSON object becomes the fields of the record (level, msg, tenantId, correlationId, ...).
-          # A line that is not JSON (a stack trace, a start-up banner) stays as the text field "log".
+          # A JSON line is unpacked into record fields (level, msg, tenantId, correlationId, ...); any other line
+          # (stack trace, banner) is kept whole in the field "log".
           Merge_Log On
           Keep_Log Off
           Labels On
@@ -67,7 +67,7 @@ fluent-bit:
           K8S-Logging.Parser Off
           K8S-Logging.Exclude Off
       [FILTER]
-          # Lifts the Kubernetes metadata to the top of the record (k8s_pod_name, k8s_labels, ...), so the output can name it.
+          # Moves the Kubernetes metadata to the top level (k8s_pod_name, k8s_labels, ...) so the output can name it.
           Name nest
           Match kube.*
           Operation lift
@@ -79,9 +79,9 @@ fluent-bit:
           Match kube.*
           Host loki
           Port 3100
-          # Few, stable labels: Loki indexes the labels only, so a label with many values (a correlation id) would make one
-          # stream per value. namespace and app say where a line comes from, tenant is the JSON field tenantId (the label
-          # is left out of a line without it). The rest of the line, correlationId included, is searched, not indexed.
+          # Only labels with few values: Loki keeps one stream per label combination, so an id as a label would
+          # explode the stream count. namespace and app locate the line; tenant is the field tenantId and is absent
+          # when the line has none. Everything else, correlationId too, is found by searching the line text.
           Labels job=fluent-bit, namespace=$k8s_namespace_name, app=$k8s_labels['app.kubernetes.io/name'], tenant=$tenantId
           Remove_Keys k8s_labels,k8s_namespace_name,k8s_pod_id,k8s_docker_id,k8s_container_hash,k8s_container_image,k8s_host
           Line_Format json
@@ -243,15 +243,14 @@ prometheus:
         memory: 96Mi
       limits:
         memory: 384Mi
-  # What is scraped: Prometheus itself; every Pod that carries the annotations prometheus.io/scrape="true",
-  # prometheus.io/port and prometheus.io/path (Fluent Bit, and the services on port 9464); and the containers' memory,
-  # CPU and network from the node's cAdvisor, kept to four series. Every other job of the chart is off.
+  # Three jobs stay on. Itself; the Pods annotated prometheus.io/scrape="true" with a port and a path (Fluent Bit, the
+  # services on 9464); and the node's cAdvisor, reduced to four container series. The chart's other jobs are off.
   scrapeConfigs:
     prometheus:
       enabled: true
     kubernetes-pods:
       enabled: true
-      # Replaces the chart's list: only the annotation-driven steps and the three labels below are kept.
+      # The list replaces the chart's own: annotation-driven discovery plus the labels namespace, pod and service.
       relabel_configs:
         - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
           action: keep
@@ -272,7 +271,7 @@ prometheus:
           target_label: namespace
         - source_labels: [__meta_kubernetes_pod_name]
           target_label: pod
-        # `service` is the chart name that every service chart puts on its Pods.
+        # service = the chart name, which each service chart sets on its Pods.
         - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
           target_label: service
     kubernetes-nodes-cadvisor:
@@ -281,7 +280,7 @@ prometheus:
         - source_labels: [__name__]
           action: keep
           regex: container_(memory_working_set_bytes|cpu_usage_seconds_total|network_receive_bytes_total|network_transmit_bytes_total)
-        # Drops the series of the cgroup as a whole (empty container label).
+        # An empty container label marks the cgroup total, which would double count.
         - source_labels: [container]
           action: drop
           regex: ""
