@@ -3,7 +3,7 @@
 The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
 of the services to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
 **Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
-charts, adds NetworkPolicies and a smoke test, and runs the organization's shared pipeline.
+charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, and runs the organization's shared pipeline.
 
 ## What this repository holds
 
@@ -14,6 +14,8 @@ charts, adds NetworkPolicies and a smoke test, and runs the organization's share
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
 |---|---|---|---|
@@ -97,6 +99,31 @@ What the stack does with them:
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
 
+## Alerts
+
+Grafana's unified alerting evaluates two provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
+
+| Rule | Query | Fires when |
+|---|---|---|
+| **WithdrawalFailed in the logs** (REQ-19) | Loki: `sum(count_over_time({namespace="prod"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
+| **A service answers with errors** (REQ-20) | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
+
+`WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. The first rule fires on any
+line of the namespace `prod` that names it, so it depends on a service logging the event's name or type at a level that is not
+filtered out (a consumer's info line carrying the event type is enough; a log level of `warn` would hide it), and a redelivered event fires it
+again. **Open**: payments should log one `warn` line naming `WithdrawalFailed` when it settles a failed payout, which removes that
+dependency. The rule watches `{namespace="prod"}` only: Grafana's own lines are in `monitoring`, so the alert cannot fire on itself, and
+its label `service: payments` names the owner of the event, not the service that logged the line. The matching lines are also the last
+panel of the dashboard `Chance / Logs`, without waiting for the rule.
+
+**Contact point.** One e-mail contact point `chance-alerts` with the addresses of `alerting.emailAddresses` (a placeholder, not a secret)
+and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
+SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
+Alerting > Alert rules. **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
+add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (the pipeline turns them into keys of the
+Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
+in any values file.
+
 ## REQ-20: one documented optimization based on the metrics
 
 The requirement asks that the collected metrics are used to make something faster, and that this is shown. It needs real traffic, so it
@@ -123,8 +150,9 @@ is done after the first deploy and written into this section (what was measured,
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push. The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
-with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4 as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and
-rolls the release back when it fails (ADR-047, ADR-048). By hand, the deploy is what the workflow runs:
+with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
+as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and rolls the release back when it fails
+(ADR-047, ADR-048). By hand, the deploy is what the workflow runs:
 `helm upgrade --install observability ./helm -n monitoring -f helm/values-prod.yaml --rollback-on-failure --wait --timeout 5m`,
 then `helm test observability -n monitoring --timeout 2m --logs`.
 
@@ -150,8 +178,9 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 
 1. **Not run in a cluster.** `helm template` and `kubeconform` pass; the first deploy is the first run in a cluster.
 2. **A network policy engine.** The NetworkPolicies of this chart do nothing without one (chosen at cluster creation); check at M1.
-3. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
+3. **Grafana's e-mail.** Decide whether alerts go to an address (needs an SMTP server) or stay as visible alert state. **Open question for the team.**
+4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
-4. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file there.
-5. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-6. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
+5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file there.
+6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
+7. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.

@@ -5,6 +5,12 @@
 # charts/<name>-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
 # belong to this chart. Everything runs in the namespace `monitoring`.
 
+# Who gets the alerts. The contact point is an e-mail one; while Grafana has no SMTP server (grafana.grafana.ini.smtp.enabled
+# is false) nothing can be sent, and an alert stays visible as Firing under Alerting > Alert rules (README, "Alerts").
+# Addresses are not secrets; the SMTP user and password are, and come from the Secret observability-env.
+alerting:
+  emailAddresses: ["chance-alerts@example.invalid"]
+
 # Who may connect inside the namespace. Off here, on in values-prod.yaml.
 networkPolicy:
   enabled: false
@@ -332,6 +338,18 @@ grafana:
       memory: 256Mi
     limits:
       memory: 512Mi
+  # SMTP credentials of the contact point: read from the same Secret when the keys exist.
+  envValueFrom:
+    GF_SMTP_USER:
+      secretKeyRef:
+        name: observability-env
+        key: smtp-user
+        optional: true
+    GF_SMTP_PASSWORD:
+      secretKeyRef:
+        name: observability-env
+        key: smtp-password
+        optional: true
   datasources:
     datasources.yaml:
       apiVersion: 1
@@ -375,6 +393,12 @@ grafana:
             path: /var/lib/grafana/dashboards/chance
   dashboardsConfigMaps:
     chance: chance-dashboards
+  # Alert rules, contact point and notification policy: the ConfigMap chance-alerting (templates/alerting.yaml).
+  extraConfigmapMounts:
+    - name: chance-alerting
+      mountPath: /etc/grafana/provisioning/alerting
+      configMap: chance-alerting
+      readOnly: true
   grafana.ini:
     analytics:
       reporting_enabled: false
@@ -386,8 +410,16 @@ grafana:
       disable_gravatar: true
     users:
       allow_sign_up: false
+    unified_alerting:
+      enabled: true
+    # The legacy alerting, which unified alerting replaces.
+    alerting:
+      enabled: false
     # JSON lines on stdout like the services, so Fluent Bit ships Grafana's own log too.
     log:
       mode: console
     log.console:
       format: json
+    # No e-mail until an SMTP server is set (README, "Alerts"): host and from_address first, then enabled.
+    smtp:
+      enabled: false
