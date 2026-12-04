@@ -1,0 +1,133 @@
+"""Demo service for compose.yaml: logs and metrics in the format the Chance services agreed on.
+
+Logs: one JSON object per line on stdout (pino style): level (30 info, 40 warn, 50 error), time in epoch milliseconds,
+service, msg, and tenantId and correlationId where a request has them.
+Metrics: GET /metrics on METRICS_PORT, http_requests_total and http_request_duration_seconds with the labels method,
+route, status_code and tenant.
+
+The traffic is random: DEMO_RATE requests a second over two tenants and four routes, DEMO_ERROR_RATE of them answered
+with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
+Standard library only.
+"""
+import json
+import math
+import os
+import random
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SERVICE = os.environ.get("DEMO_SERVICE", "demo-service")
+PORT = int(os.environ.get("METRICS_PORT", "9464"))
+RATE = float(os.environ.get("DEMO_RATE", "8"))
+ERROR_RATE = float(os.environ.get("DEMO_ERROR_RATE", "0.02"))
+FAILED_EVERY = float(os.environ.get("DEMO_WITHDRAWAL_FAILED_EVERY", "90"))
+
+BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]  # prom-client's default buckets
+TENANTS = ["tenant-a", "tenant-b"]
+# method, route template, median seconds
+ROUTES = [
+    ("GET", "/v1/markets", 0.020),
+    ("GET", "/v1/markets/:id", 0.015),
+    ("POST", "/v1/orders", 0.060),
+    ("GET", "/v1/portfolio", 0.030),
+]
+
+lock = threading.Lock()
+# key (method, route, status_code, tenant) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
+series = {}
+
+
+def log(level, msg, tenant=None, correlation_id=None, **fields):
+    line = {"level": level, "time": int(time.time() * 1000), "service": SERVICE, "msg": msg}
+    if tenant is not None:
+        line["tenantId"] = tenant
+    if correlation_id is not None:
+        line["correlationId"] = correlation_id
+    line.update(fields)
+    print(json.dumps(line, separators=(",", ":")), flush=True)
+
+
+def observe(key, seconds):
+    with lock:
+        s = series.setdefault(key, {"n": 0, "sum": 0.0, "buckets": [0] * len(BUCKETS)})
+        s["n"] += 1
+        s["sum"] += seconds
+        for i, upper in enumerate(BUCKETS):
+            if seconds <= upper:
+                s["buckets"][i] += 1
+
+
+def render_metrics():
+    out = ["# TYPE http_requests_total counter"]
+    with lock:
+        items = sorted(series.items())
+        for key, s in items:
+            out.append("http_requests_total{%s} %d" % (labels(key), s["n"]))
+        out.append("# TYPE http_request_duration_seconds histogram")
+        for key, s in items:
+            lab = labels(key)
+            for upper, n in zip(BUCKETS, s["buckets"]):
+                out.append('http_request_duration_seconds_bucket{%s,le="%s"} %d' % (lab, upper, n))
+            out.append('http_request_duration_seconds_bucket{%s,le="+Inf"} %d' % (lab, s["n"]))
+            out.append("http_request_duration_seconds_sum{%s} %.6f" % (lab, s["sum"]))
+            out.append("http_request_duration_seconds_count{%s} %d" % (lab, s["n"]))
+    return ("\n".join(out) + "\n").encode()
+
+
+def labels(key):
+    method, route, status, tenant = key
+    return 'method="%s",route="%s",status_code="%s",tenant="%s"' % (method, route, status, tenant)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/metrics":
+            self.send_error(404)
+            return
+        body = render_metrics()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass  # the scrapes are not worth a log line
+
+
+def request_loop():
+    next_failed = time.time() + FAILED_EVERY if FAILED_EVERY > 0 else math.inf
+    while True:
+        time.sleep(random.expovariate(RATE))
+        tenant = random.choice(TENANTS)
+        method, route, median = random.choice(ROUTES)
+        correlation_id = str(uuid.uuid4())
+        seconds = random.lognormvariate(math.log(median), 0.5)
+        if route == "/v1/orders" and random.random() < 0.15:
+            seconds += random.uniform(0.4, 1.2)
+        if random.random() < ERROR_RATE:
+            status = 500
+        else:
+            status = 404 if random.random() < 0.01 else 200
+        observe((method, route, str(status), tenant), seconds)
+
+        detail = {"method": method, "route": route, "statusCode": status, "responseTime": round(seconds * 1000)}
+        if status >= 500:
+            log(50, "request failed", tenant, correlation_id, **detail)
+        elif random.random() < 0.3:
+            log(30, "request completed", tenant, correlation_id, **detail)
+        if random.random() < 0.05:
+            log(30, "health check")  # no tenant, like a probe
+        if time.time() >= next_failed:
+            log(40, "WithdrawalFailed: payout declined, credits refunded", tenant, correlation_id,
+                event="WithdrawalFailed", withdrawalId=str(uuid.uuid4()))
+            next_failed = time.time() + FAILED_EVERY
+
+
+if __name__ == "__main__":
+    log(30, "listening on %d" % PORT)
+    threading.Thread(target=request_loop, daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

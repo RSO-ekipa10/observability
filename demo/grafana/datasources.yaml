@@ -1,0 +1,20 @@
+# The two datasources of grafana.datasources in helm/values.yaml, addressed by compose service name.
+apiVersion: 1
+datasources:
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    editable: false
+    url: http://loki:3100
+    jsonData:
+      maxLines: 1000
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    editable: false
+    isDefault: true
+    url: http://prometheus:9090
+    jsonData:
+      timeInterval: 15s

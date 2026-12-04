@@ -1,0 +1,58 @@
+# Single-process Loki for the demo: the settings of loki.loki in helm/values.yaml minus anything Kubernetes-specific,
+# with the ring kept in memory.
+analytics:
+  reporting_enabled: false
+
+auth_enabled: false
+
+server:
+  log_level: warn
+  grpc_listen_port: 9095
+  http_listen_port: 3100
+
+common:
+  replication_factor: 1
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      rules_directory: /loki/rules
+      chunks_directory: /loki/chunks
+
+schema_config:
+  configs:
+    - store: tsdb
+      object_store: filesystem
+      schema: v13
+      from: "2024-04-01"
+      index:
+        period: 24h
+        prefix: index_
+
+limits_config:
+  volume_enabled: true
+  ingestion_rate_mb: 4
+  ingestion_burst_size_mb: 8
+  per_stream_rate_limit: 3MB
+  reject_old_samples: true
+  reject_old_samples_max_age: 72h
+  retention_period: 72h
+
+# retention is enforced by the compactor
+compactor:
+  retention_enabled: true
+  delete_request_store: filesystem
+  working_directory: /loki/retention
+  compaction_interval: 10m
+  retention_delete_delay: 2h
+
+query_range:
+  cache_results: true
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 50

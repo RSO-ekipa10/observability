@@ -1,15 +1,21 @@
 # Defaults, which are the prod sizes: one small node (README, "Sizing"). values-dev.yaml and values-prod.yaml override
 # them. The chart builds no image of its own, so the pipeline passes no image values.
 #
-# Everything under `fluent-bit`, `loki` and `prometheus` is that official chart's values (list them with `helm show values
+# Everything under `fluent-bit`, `loki`, `prometheus` and `grafana` is that official chart's values (list them with `helm show values
 # charts/<name>-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
 # belong to this chart. Everything runs in the namespace `monitoring`.
+
+# Who gets the alerts. The contact point is an e-mail one; while Grafana has no SMTP server (grafana.grafana.ini.smtp.enabled
+# is false) nothing can be sent, and an alert stays visible as Firing under Alerting > Alert rules (README, "Alerts").
+# Addresses are not secrets; the SMTP user and password are, and come from the Secret observability-env.
+alerting:
+  emailAddresses: ["chance-alerts@example.invalid"]
 
 # Who may connect inside the namespace. Off here, on in values-prod.yaml.
 networkPolicy:
   enabled: false
 
-# Image of the `helm test` Pod, pinned by tag and digest.
+# Image of the `helm test` Pod, which asks the three servers whether they are up. Pinned by tag and digest.
 smokeTest:
   image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 
@@ -236,7 +242,7 @@ prometheus:
     persistentVolume:
       enabled: true
       size: 2Gi
-    # About 4 000 series are expected (README, "Sizing"), well within this request.
+    # The demo held 1 100 series in 50 MiB; about 4 000 are expected (README, "Sizing"), well within this request.
     resources:
       requests:
         cpu: 50m
@@ -297,4 +303,127 @@ prometheus:
     kubernetes-services:
       enabled: false
     kubernetes-pods-slow:
+      enabled: false
+
+# ---------------------------------------------------------------------------------------------------------------
+# Grafana: one UI over Loki and Prometheus. Datasources are provisioned from this file, so a restarted Pod or a new
+# cluster needs no clicking, and nothing is stored on a disk.
+grafana:
+  fullnameOverride: grafana
+  image:
+    tag: 13.3.1-distroless
+    # This chart's key for the digest; it takes the hex without the "sha256:" prefix.
+    sha: 54e297ac67e2b72572f926892f4e06074dc4f79f2a56ed9a9ca9a88a46f28733
+  testFramework:
+    enabled: false
+  # The chart's ClusterRole serves sidecars that read ConfigMaps of other namespaces; none runs here.
+  rbac:
+    create: false
+  # Admin login from the Secret observability-env, which the pipeline fills from the organization secret OBSERVABILITY_ENV
+  # (keys admin-user and admin-password). No password in any values file; the schema refuses one.
+  admin:
+    existingSecret: observability-env
+    userKey: admin-user
+    passwordKey: admin-password
+  # ClusterIP and no Ingress: Grafana is opened with kubectl port-forward (README, "Open Grafana").
+  service:
+    type: ClusterIP
+    port: 80
+  persistence:
+    enabled: false
+  # The demo used 371 MiB with the plugin preinstall disabled (419 to 440 MiB without that), so the request is below it and
+  # the limit is the margin (README, "Sizing"); the real use is measured on the cluster.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  # SMTP credentials of the contact point: read from the same Secret when the keys exist.
+  envValueFrom:
+    GF_SMTP_USER:
+      secretKeyRef:
+        name: observability-env
+        key: smtp-user
+        optional: true
+    GF_SMTP_PASSWORD:
+      secretKeyRef:
+        name: observability-env
+        key: smtp-password
+        optional: true
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      # Removes a datasource of the same name that someone created in the UI, so the file stays the only source.
+      deleteDatasources:
+        - name: Prometheus
+          orgId: 1
+        - name: Loki
+          orgId: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus-server:80
+          isDefault: true
+          editable: false
+          jsonData:
+            timeInterval: 30s
+        - name: Loki
+          uid: loki
+          type: loki
+          access: proxy
+          url: http://loki:3100
+          editable: false
+          jsonData:
+            maxLines: 1000
+  # The dashboards are the files in helm/dashboards/, put into the ConfigMap chance-dashboards by templates/dashboards.yaml.
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: chance
+          orgId: 1
+          folder: Chance
+          type: file
+          disableDeletion: true
+          allowUiUpdates: false
+          updateIntervalSeconds: 60
+          options:
+            path: /var/lib/grafana/dashboards/chance
+  dashboardsConfigMaps:
+    chance: chance-dashboards
+  # Alert rules, contact point and notification policy: the ConfigMap chance-alerting (templates/alerting.yaml).
+  extraConfigmapMounts:
+    - name: chance-alerting
+      mountPath: /etc/grafana/provisioning/alerting
+      configMap: chance-alerting
+      readOnly: true
+  grafana.ini:
+    # Grafana 13 downloads 16 bundled plugins at start and keeps them in memory; the dashboards use none of them.
+    plugins:
+      preinstall_disabled: true
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+      check_for_plugin_updates: false
+    news:
+      news_feed_enabled: false
+    security:
+      disable_gravatar: true
+    users:
+      allow_sign_up: false
+    unified_alerting:
+      enabled: true
+    # The legacy alerting, which unified alerting replaces.
+    alerting:
+      enabled: false
+    # JSON lines on stdout like the services, so Fluent Bit ships Grafana's own log too.
+    log:
+      mode: console
+    log.console:
+      format: json
+    # No e-mail until an SMTP server is set (README, "Alerts"): host and from_address first, then enabled.
+    smtp:
       enabled: false

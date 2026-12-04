@@ -1,0 +1,105 @@
+# Grafana alert rules for REQ-19 and REQ-20, evaluated once a minute. templates/alerting.yaml copies this file verbatim into
+# the ConfigMap chance-alerting, which is why Grafana's {{ }} placeholders in the annotations are safe from Helm. The
+# datasource uids loki and prometheus come from values.yaml; the contact point and policy are in templates/alerting.yaml.
+# Every rule is the same three-step chain: A runs the query, B reduces it to one number, C compares it with the threshold.
+apiVersion: 1
+groups:
+  # REQ-20, metrics: the share of requests answered with 5xx per service over 5 minutes. The `and` clause drops services
+  # below 0.05 requests a second (one request in 20 s), so one failure on an idle service stays quiet.
+  - orgId: 1
+    name: chance-metrics
+    folder: Chance
+    interval: 1m
+    rules:
+      - uid: chance-error-rate
+        title: A service answers with errors
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.service }} answers more than 5 % of its requests with a 5xx status'
+          description: Open the dashboard Chance / RED of one service, pick {{ $labels.service }} and read the errors by route; then the dashboard Chance / Logs for the lines.
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: (sum by (service) (rate(http_requests_total{status_code=~"5.."}[5m])) / sum by (service) (rate(http_requests_total[5m]))) and (sum by (service) (rate(http_requests_total[5m])) > 0.05)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.05]}
+
+  # REQ-19, logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
+  # in namespace prod that names the event fires the rule, so a service has to log the event's name or type at a level that
+  # is not filtered out (README, "Alerts"). Only prod is watched; Grafana logs to monitoring, so the rule cannot fire on
+  # its own output.
+  - orgId: 1
+    name: chance-logs
+    folder: Chance
+    interval: 1m
+    rules:
+      - uid: chance-withdrawal-failed
+        title: WithdrawalFailed in the logs
+        condition: C
+        for: 0s
+        # No matching line is the normal case: the query returns nothing, which is OK and not an error.
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          # Owner of the event, which the notification policy groups by; not the service that logged the line.
+          service: payments
+        annotations:
+          summary: A withdrawal failed (WithdrawalFailed in the logs of the last 5 minutes)
+          description: Open the dashboard Chance / Logs, filter on the correlation id of the line and follow the withdrawal through payments, trading and audit.
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: loki, uid: loki}
+              editorMode: code
+              queryType: instant
+              expr: sum(count_over_time({namespace="prod"} |= "WithdrawalFailed" [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
