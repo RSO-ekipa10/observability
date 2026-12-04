@@ -1,10 +1,10 @@
 {{- if .Values.networkPolicy.enabled }}
-# Ingress only. Fluent Bit and Prometheus call the API server and Prometheus also calls Pods in other namespaces; nothing
-# from another namespace gets in, and the smoke test Pod of this release is the one other client. A person using
-# kubectl port-forward is not filtered (it enters through the node's container runtime).
+# Ingress only. Fluent Bit and Prometheus call the API server, Prometheus also calls Pods in other namespaces and Grafana
+# calls Loki and Prometheus; nothing from another namespace gets in, and the smoke test Pod of this release is the one
+# other client. A person using kubectl port-forward is not filtered (it enters through the node's container runtime).
 # Needs a policy engine in the cluster, otherwise the objects do nothing.
 #
-# Loki (3100): the Fluent Bit Pods push.
+# Loki (3100): the Fluent Bit Pods push, Grafana queries.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,8 +19,10 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: fluent-bit
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["fluent-bit", "grafana"]
         - podSelector:
             matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}
@@ -29,7 +31,7 @@ spec:
         - port: 3100
           protocol: TCP
 ---
-# Prometheus (9090): only the smoke test asks it anything.
+# Prometheus (9090): Grafana queries.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -46,9 +48,34 @@ spec:
     - from:
         - podSelector:
             matchLabels:
+              app.kubernetes.io/name: grafana
+        - podSelector:
+            matchLabels:
               app.kubernetes.io/instance: {{ .Release.Name }}
               app.kubernetes.io/component: smoke-test
       ports:
         - port: 9090
+          protocol: TCP
+---
+# Grafana (3000): only the smoke test; people use kubectl port-forward.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: smoke-test
+      ports:
+        - port: 3000
           protocol: TCP
 {{- end }}

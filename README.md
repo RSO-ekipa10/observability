@@ -1,15 +1,16 @@
 # observability
 
 The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
-of the services to **Loki**, which stores them, and one plain **Prometheus** server scrapes the services' `/metrics`
-(ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the official Fluent Bit, Loki and
-Prometheus charts, adds NetworkPolicies and a smoke test, and runs the organization's shared pipeline.
+of the services to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
+**Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
+charts, adds NetworkPolicies and a smoke test, and runs the organization's shared pipeline.
 
 ## What this repository holds
 
 | Path | What |
 |---|---|
-| [`helm/charts/`](helm/charts/) | The packaged official charts, committed, so the pipeline needs no network for them |
+| [`helm/Chart.yaml`](helm/Chart.yaml), [`helm/Chart.lock`](helm/Chart.lock) | The chart `observability` and its four dependencies, each one exact version (below) |
+| [`helm/charts/`](helm/charts/) | The four packaged official charts, committed, so the pipeline needs no network for them |
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 
@@ -18,9 +19,12 @@ Prometheus charts, adds NetworkPolicies and a smoke test, and runs the organizat
 | Fluent Bit | `fluent-bit` 0.58.3 (`fluent.github.io/helm-charts`) | 5.1.3 | `cr.fluentbit.io/fluent/fluent-bit` |
 | Loki | `loki` 21.2.1 (`grafana-community.github.io/helm-charts`) | 3.7.9 | `docker.io/grafana/loki` |
 | Prometheus | `prometheus` 29.47.1 (`prometheus-community.github.io/helm-charts`) | 3.16.0 | `quay.io/prometheus/prometheus` (and the config reloader 0.95.2) |
+| Grafana | `grafana` 14.4.1 (`grafana-community.github.io/helm-charts`) | 13.3.1 | `docker.io/grafana/grafana:13.3.1-distroless` |
 
-The `loki` chart of `grafana/helm-charts` is now the Grafana Enterprise Logs chart; the Grafana Loki chart continues in
-`grafana-community/helm-charts`. Everything runs in the namespace `monitoring`.
+Why these repositories: the `loki` chart of `grafana/helm-charts` is now the Grafana Enterprise Logs chart, and its `grafana`
+chart is marked deprecated; the Grafana Loki and Grafana charts continue in `grafana-community/helm-charts`. All four are the
+newest stable versions of the day they were chosen (if a fresh patch proves bad, pin the one before, see "Update a chart").
+Everything runs in the namespace `monitoring`.
 
 ## Sizing
 
@@ -28,10 +32,25 @@ The `loki` chart of `grafana/helm-charts` is now the Grafana Enterprise Logs cha
 `[assumed: AKS reserved-memory formula, 25 % of the first 4 GiB and 20 % of the next 4 GiB plus the eviction threshold; not read from the
 cluster, ADR-039 measures it at M1]`.
 
+**What is already there** (memory requests in the `helm/values.yaml` of the other repositories): identity (Keycloak) 768 Mi,
+market-data 128 Mi, audit, markets, trading, market-maker, payments, tenants and the broker 96 Mi each, payment-provider 64 Mi,
+the gateway's token proxy 32 Mi, web 16 Mi: **1 680 Mi**. PostgreSQL and Traefik are not in a repository yet; **512 Mi** for both
+is an assumption `[assumed]`.
+
+**What this stack asks for:**
+
 | Component | CPU request | Memory request | Memory limit | Disk | Why |
 |---|---|---|---|---|---|
+| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | The buffer of the tail input is 5 MB; the limit allows a burst of lines |
 | Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | A single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
 | Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | About 4 000 series are expected `[assumed]`; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
+| Grafana | 50m | 256 Mi | 512 Mi | none | About 250 MiB idle is expected `[assumed]`; everything is provisioned and its sqlite file lives in an emptyDir |
+| **Sum** | 180m | **512 Mi** | 1 408 Mi | 4 GiB | |
+
+Total requests with what is already there: 1 680 + 512 + 512 = **2 704 Mi of about 5.3 GiB** (about 50 %), so the stack fits on one
+node with room for the services' growth. The limits add up to more than that on purpose: a limit is a ceiling that costs nothing
+until used, and all of them are never reached together. The ADR estimates (Loki 256-600 Mi, Prometheus 256-512 Mi) were
+estimates too; at M1 the real use of every component is measured (ADR-039) and a request here moves if it is far off.
 
 **Log volume and the 72 hours** `[assumed: estimated line sizes; the line count of the real services is not known]`:
 a pino line with the agreed fields is about 300 to 500 bytes. Ordinary use is a few lines a second (about 1 GB a month
@@ -40,6 +59,19 @@ about 48 MB; Loki compresses chunks several times over. Three days of the genero
 well under 1 GiB of chunks, so the 2 GiB claim has more than twice the room it needs and is as small as it usefully gets (Azure bills
 a disk by size tier, so read the claim in the cost view, not from this number). Retention is `limits_config.retention_period: 72h`,
 enforced by Loki's compactor.
+
+## Open Grafana
+
+There is no Ingress and no public address: Grafana is a ClusterIP Service, opened from a laptop with access to the cluster:
+
+```bash
+kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localhost:3000
+```
+
+Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
+`observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
+-o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned; Prometheus and
+Loki can also be reached the same way (`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
 
 ## How the services hook in
 
@@ -67,16 +99,28 @@ What the stack does with them:
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push. The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
-with OIDC, installs the chart with Helm 4 as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and
+with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4 as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and
 rolls the release back when it fails (ADR-047, ADR-048). By hand, the deploy is what the workflow runs:
 `helm upgrade --install observability ./helm -n monitoring -f helm/values-prod.yaml --rollback-on-failure --wait --timeout 5m`,
 then `helm test observability -n monitoring --timeout 2m --logs`.
 
 **Before the first deploy:**
 
-1. The shared workflow has the input `build-image`, and the namespace `monitoring` exists (created once by hand).
-2. In the infrastructure repository: one line `observability = "production"` in `local.deploy_repositories` (the federated credential and the
+1. The shared workflow has the input `build-image`.
+2. The namespace `monitoring` is created once by hand, and the organization secret `OBSERVABILITY_ENV` holds the lines `admin-user=admin` and
+   `admin-password=<a long random password>`. Without the Secret Grafana's Pod cannot start and the deploy rolls back.
+3. In the infrastructure repository: one line `observability = "production"` in `local.deploy_repositories` (the federated credential and the
    Azure variables for this repository) and the `production` environment limited to `main`.
+4. The first pull of the Grafana image is large (about 2 GB on disk): on a small node the first rollout may outlast the 5 minutes of
+   `--timeout`. If it rolls back for that reason, start the Pod once to pull the image, or raise the timeout for the first run.
+
+## Update a chart
+
+Charts are updated by hand: find the new stable version in the repository index (`<repository>/index.yaml`, the newest entry that is
+not a pre-release), set the exact version in `helm/Chart.yaml`, run `helm dependency update helm` once, commit `helm/charts/` and
+`helm/Chart.lock`, raise the chart `version`, and move the image tag and digest in `helm/values.yaml` to the new app version (`docker
+pull`, then the digest from `docker image inspect`). Read the chart's changelog first: the Loki and Grafana charts have breaking changes
+between majors. The pipeline fails when a vendored chart does not match `Chart.yaml` or the lock.
 
 ## Follow-ups and open questions
 
