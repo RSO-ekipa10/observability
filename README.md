@@ -3,7 +3,8 @@
 The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
 of the services to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
 **Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
-charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, and runs the organization's shared pipeline.
+charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo, and runs the
+organization's shared pipeline.
 
 ## What this repository holds
 
@@ -16,6 +17,7 @@ charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke t
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
+| [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
 |---|---|---|---|
@@ -44,16 +46,18 @@ is an assumption `[assumed]`.
 
 | Component | CPU request | Memory request | Memory limit | Disk | Why |
 |---|---|---|---|---|---|
-| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | The buffer of the tail input is 5 MB; the limit allows a burst of lines |
-| Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | A single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
-| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | About 4 000 series are expected `[assumed]`; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
-| Grafana | 50m | 256 Mi | 512 Mi | none | About 250 MiB idle is expected `[assumed]`; everything is provisioned and its sqlite file lives in an emptyDir |
+| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); the buffer of the tail input is 5 MB; the limit allows a burst of lines |
+| Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
+| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are expected for the services `[assumed]`; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
+| Grafana | 50m | 256 Mi | 512 Mi | none | 420 MiB in use in the demo, 365 MiB with the plugin preinstall switched off (Grafana 13 installs 16 bundled plugins at start); more than the request, 90 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
 | **Sum** | 180m | **512 Mi** | 1 408 Mi | 4 GiB | |
 
 Total requests with what is already there: 1 680 + 512 + 512 = **2 704 Mi of about 5.3 GiB** (about 50 %), so the stack fits on one
 node with room for the services' growth. The limits add up to more than that on purpose: a limit is a ceiling that costs nothing
 until used, and all of them are never reached together. The ADR estimates (Loki 256-600 Mi, Prometheus 256-512 Mi) were
-estimates too; at M1 the real use of every component is measured (ADR-039) and a request here moves if it is far off.
+estimates too. The "in use" figures are `docker stats` of the local demo ([Run locally](#run-locally)) with the same memory limits, about
+five minutes after the start, 8 requests and 4 log lines a second; CPU was under 5 % of a core for each. At M1 the real use of every
+component is measured (ADR-039) and a request here moves if it is far off.
 
 **Log volume and the 72 hours** `[assumed: estimated line sizes; the line count of the real services is not known]`:
 a pino line with the agreed fields is about 300 to 500 bytes. Ordinary use is a few lines a second (about 1 GB a month
@@ -119,10 +123,31 @@ panel of the dashboard `Chance / Logs`, without waiting for the rule.
 **Contact point.** One e-mail contact point `chance-alerts` with the addresses of `alerting.emailAddresses` (a placeholder, not a secret)
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
-Alerting > Alert rules. **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
+Alerting > Alert rules (the compose demo shows both rules firing, see "Run locally"). **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
 add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (the pipeline turns them into keys of the
 Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
 in any values file.
+
+## Run locally
+
+```bash
+docker compose up -d                      # Grafana http://localhost:3000 (no login, this machine only), Prometheus :9090, Loki :3100
+DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error alert fires after about 5 minutes
+docker compose down -v                    # stops everything and deletes the stored logs and metrics
+```
+
+The four images are the pins of the chart (tag and digest) with the chart's memory limits. The demo service
+([`demo/service/server.py`](demo/service/server.py), Python standard library, nothing to build) stands in for a Chance service: it
+writes JSON lines with `tenantId` and `correlationId`, serves `/metrics` with the two agreed metric names, has two tenants and four
+routes, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so both alerts can be seen firing.
+Its stdout reaches Fluent Bit through Docker's `fluentd` logging driver (the cluster tails files instead; the labels are built the
+same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and alert rules of the chart (`helm/dashboards`,
+`helm/alerting`), so what the demo shows is what the cluster gets.
+
+**A real service instead of the demo.** Start it with its own compose file and add `logging: {driver: fluentd, options:
+{fluentd-address: "127.0.0.1:24224", fluentd-async: "true", tag: chance}}` to its service, uncomment the second target in
+[`demo/prometheus.yml`](demo/prometheus.yml) (`host.docker.internal:9464`, with the chart name as `service`) and stop `demo-service`.
+The `service` field of its log lines becomes the label `app`.
 
 ## REQ-20: one documented optimization based on the metrics
 

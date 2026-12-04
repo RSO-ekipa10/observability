@@ -1,3 +1,5 @@
-# The pipeline and the chart decide what runs in prod, and every log line of every service passes through it: both owners review.
+# The pipeline, the chart and the local run decide what runs in prod, and every log line of every service passes through it: both owners review.
 /.github/ @radov02 @DominikkMaximus
 /helm/ @radov02 @DominikkMaximus
+/compose.yaml @radov02 @DominikkMaximus
+/demo/ @radov02 @DominikkMaximus

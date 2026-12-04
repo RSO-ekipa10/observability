@@ -242,7 +242,7 @@ prometheus:
     persistentVolume:
       enabled: true
       size: 2Gi
-    # About 4 000 series are expected (README, "Sizing"), well within this request.
+    # The demo held 1 100 series in 50 MiB; about 4 000 are expected (README, "Sizing"), well within this request.
     resources:
       requests:
         cpu: 50m
@@ -331,7 +331,8 @@ grafana:
     port: 80
   persistence:
     enabled: false
-  # The request covers the idle footprint of the server; the limit leaves room for dashboards and queries.
+  # The demo used 420 MiB (365 MiB without the plugin preinstall), so the request is below it and the limit is the margin (README,
+  # "Sizing"); measure again at M1.
   resources:
     requests:
       cpu: 50m
