@@ -1,11 +1,11 @@
-# Checks only this stack needs, next to the shared pipeline that ci-cd.yml calls: workflow lint, the four charts pinned to an
-# exact version and vendored, strict chart lint, the rendered manifests against the schemas of the cluster's Kubernetes version,
-# the refusals of the values schema, valid provisioning files and the rules of the stack. Nothing here deploys.
+# The checks only this stack needs, run beside the shared pipeline that ci-cd.yml calls. They cover: the workflows, the four
+# charts (exact versions, vendored), strict lint, the renders against the Kubernetes schemas of the cluster, the refusals of
+# the values schema, the provisioning files and the rules of the stack. Nothing here deploys.
 #
-# Called from ci-cd.yml as the job "chart-rules", so the check is named "chart-rules / test". The job id "test" is part of that
-# name; rename it only together with the branch ruleset.
+# ci-cd.yml calls this file as the job "chart-rules", which makes the check "chart-rules / test". Rename the job id "test"
+# only together with the branch ruleset.
 #
-# Actions are pinned to full commit SHAs, the same as in the shared workflow. Tool versions in env are bumped by hand.
+# Actions are pinned to full commit SHAs like in the shared workflow; the tool versions in env are updated by hand.
 name: chart-ci
 
 on:
@@ -14,17 +14,16 @@ on:
 permissions:
   contents: read
 
+env:
+  NAMESPACE: monitoring
+  KUBERNETES_VERSION: 1.35.0 # minor version of the cluster
+  HELM_VERSION: v4.3.1 # Helm 4 (ADR-047), the same as the shared workflow
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
 defaults:
   run:
-    # explicit bash turns on pipefail
-    shell: bash
-
-env:
-  HELM_VERSION: v4.3.1 # Helm 4 (ADR-047), as in the shared workflow
-  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
-  KUBERNETES_VERSION: 1.35.0 # minor version of the cluster
-  NAMESPACE: monitoring
+    shell: bash # named explicitly so that pipefail is on
 
 jobs:
   test:
@@ -35,82 +34,148 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Workflow lint (actionlint, includes shellcheck)
-        run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
-
       - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
           version: ${{ env.HELM_VERSION }}
 
-      - name: Helm is version 4
-        run: |
-          helm version --short
-          [[ "$(helm version --short)" == v4.* ]] || { echo "::error::expected Helm 4 ($HELM_VERSION)"; exit 1; }
+      - name: Lint the workflows (actionlint runs shellcheck too)
+        run: docker run --rm -v "$PWD":/repo -w /repo "$ACTIONLINT_IMAGE" -color
 
-      - name: The four charts are one exact version each and vendored
+      - name: Require Helm 4
         run: |
-          # digits and dots only: any range (^2.15, ~2.15, >=2, 2.x, *) fails
-          if grep -E '^[[:space:]]+version:[[:space:]]*"?[^0-9[:space:]]|^[[:space:]]+version:[[:space:]]*"?[0-9.]*[^0-9."[:space:]]' helm/Chart.yaml; then
-            echo "::error::helm/Chart.yaml: every dependency version must be exact, not a range"; exit 1
+          installed=$(helm version --short)
+          echo "$installed"
+          case "$installed" in
+            v4.*) ;;
+            *) echo "::error::expected Helm 4 ($HELM_VERSION), found $installed"; exit 1 ;;
+          esac
+
+      - name: Dependencies are exact versions
+        run: |
+          # an indented version: line (the dependencies; the chart's own version is not indented) must be digits and dots, so
+          # ^2.15, ~2.15, >=2, 2.x and * all fail
+          bad=$(grep -E '^[[:space:]]+version:' helm/Chart.yaml | grep -v -E '^[[:space:]]+version:[[:space:]]*"?[0-9]+(\.[0-9]+)*"?[[:space:]]*(#.*)?$' || true)
+          if [[ -n "$bad" ]]; then
+            echo "$bad"
+            echo "::error::helm/Chart.yaml: every dependency version must be exact, not a range"
+            exit 1
           fi
-          # "ok" means helm/charts/ holds the archive Chart.yaml asks for; otherwise run `helm dependency update helm`
-          # and commit helm/charts/ and helm/Chart.lock
-          helm dependency list helm | tee deps.txt
-          [[ "$(grep -c -E '[[:space:]]ok[[:space:]]*$' deps.txt)" == "4" ]] || { echo "::error::the four charts are not all vendored in helm/charts/ or do not match Chart.yaml"; exit 1; }
-          for name in fluent-bit loki prometheus grafana; do
-            pinned=$(grep -A2 -E "^[[:space:]]*-[[:space:]]*name:[[:space:]]*$name\$" helm/Chart.yaml | grep -E 'version:' | head -n 1 | tr -d ' "' | cut -d: -f2)
-            locked=$(grep -A3 -E "^-[[:space:]]*name:[[:space:]]*$name\$" helm/Chart.lock | grep -E 'version:' | head -n 1 | tr -d ' "' | cut -d: -f2)
-            [[ -n "$pinned" && "$pinned" == "$locked" ]] || { echo "::error::$name: Chart.yaml pins '$pinned' but Chart.lock has '$locked'"; exit 1; }
+
+      - name: Dependencies are vendored and locked
+        run: |
+          # "ok" in the last column = helm/charts/ holds the archive Chart.yaml asks for. If not: `helm dependency update helm`,
+          # then commit helm/charts/ and helm/Chart.lock.
+          listing=$(helm dependency list helm)
+          echo "$listing"
+          vendored=$(grep -c -E '[[:space:]]ok[[:space:]]*$' <<< "$listing" || true)
+          [[ "$vendored" == 4 ]] || { echo "::error::the four charts are not all vendored in helm/charts/ or do not match Chart.yaml"; exit 1; }
+
+          # the version a file lists for a dependency: the first version: after its "- name:" line
+          version_in() {
+            awk -v dep="$2" '
+              $1 == "-" && $2 == "name:" { found = ($3 == dep); next }
+              found && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }
+            ' "$1"
+          }
+          for dep in fluent-bit loki prometheus grafana; do
+            want=$(version_in helm/Chart.yaml "$dep")
+            have=$(version_in helm/Chart.lock "$dep")
+            if [[ -z "$want" || "$want" != "$have" ]]; then
+              echo "::error::$dep: Chart.yaml pins '$want' but Chart.lock has '$have'"
+              exit 1
+            fi
           done
 
-      - name: Chart lint (default, dev and prod values)
+      - name: Lint the chart with default, dev and prod values
         run: |
-          helm lint helm --namespace "$NAMESPACE" --strict
-          helm lint helm --namespace "$NAMESPACE" --strict -f helm/values-dev.yaml
-          helm lint helm --namespace "$NAMESPACE" --strict -f helm/values-prod.yaml
+          for variant in default dev prod; do
+            extra=()
+            [[ "$variant" == default ]] || extra=(-f "helm/values-$variant.yaml")
+            helm lint helm --strict --namespace "$NAMESPACE" "${extra[@]}"
+          done
 
-      - name: Manifests match the Kubernetes schemas (dev and prod values)
+      - name: Render the chart
         run: |
-          for values in dev prod; do
-            echo "::group::observability chart, $values values"
-            helm template observability helm --namespace "$NAMESPACE" -f "helm/values-$values.yaml" > "render-$values.yaml"
-            docker run --rm -i "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" - < "render-$values.yaml"
+          mkdir -p "$RUNNER_TEMP/render"
+          for variant in dev prod; do
+            helm template observability helm --namespace "$NAMESPACE" -f "helm/values-$variant.yaml" > "$RUNNER_TEMP/render/$variant.yaml"
+          done
+
+      - name: Validate the renders against the Kubernetes schemas
+        run: |
+          for variant in dev prod; do
+            echo "::group::$variant values"
+            docker run --rm -i "$KUBECONFORM_IMAGE" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" - < "$RUNNER_TEMP/render/$variant.yaml"
             echo "::endgroup::"
           done
 
-      - name: The values schema refuses what it must
+      - name: Check that the values schema refuses what it must
         run: bash scripts/schema-refusals.sh
 
-      - name: Provisioning files are valid (dashboards are JSON, the rest YAML)
+      - name: Check the provisioning files parse
         run: |
-          for f in helm/dashboards/*.json; do jq empty "$f" && echo "ok $f"; done
-          ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f); puts "ok #{f}" }' helm/alerting/rules.yaml demo/grafana/alerting.yaml demo/prometheus.yml demo/loki.yaml compose.yaml
-
-      - name: Rules of the stack
-        run: |
-          fail() { echo "::error::$1"; exit 1; }
-          for values in dev prod; do
-            file="render-$values.yaml"
-            # reachable from inside the cluster only: ClusterIP, no Ingress, node port, host port or host network
-            if grep -n -E 'type: (LoadBalancer|NodePort)|nodePort:|hostPort:|hostNetwork: true|^kind: Ingress|^kind: HTTPRoute' "$file"; then fail "$values: part of the stack is exposed outside the cluster"; fi
-            # the admin password comes from the Secret the pipeline creates, never from a Secret of the chart
-            if grep -n -E '^kind: Secret' "$file"; then fail "$values: the chart renders a Secret; credentials come from the pipeline's Secret"; fi
-            grep -q -E 'secretKeyRef:' "$file" || fail "$values: Grafana does not read its admin password from a Secret"
-            # exactly Fluent Bit, Loki, Prometheus and Grafana: no Alertmanager, Pushgateway, node exporter, kube-state-metrics or memcached
-            for kind in DaemonSet StatefulSet; do grep -q -E "^kind: $kind\$" "$file" || fail "$values: no $kind rendered"; done
-            [[ "$(grep -c -E '^kind: (Deployment|StatefulSet|DaemonSet)$' "$file")" == "4" ]] || fail "$values: expected exactly four workloads (Fluent Bit, Loki, Prometheus, Grafana)"
-            if grep -n -i -E 'image: .*(alertmanager|pushgateway|node-exporter|kube-state-metrics|memcached)' "$file"; then fail "$values: an extra component is rendered"; fi
-            # Loki and Prometheus keep their data on a claim
-            grep -q -E 'volumeClaimTemplates:' "$file" || fail "$values: Loki has no PersistentVolumeClaim"
-            grep -q -E '^kind: PersistentVolumeClaim$' "$file" || fail "$values: Prometheus has no PersistentVolumeClaim"
-            # Service names that the datasources and the smoke test use
-            for svc in loki prometheus-server grafana; do grep -q -E "^  name: \"?$svc\"?\$" "$file" || fail "$values: no object called $svc"; done
-            # dashboards and alert rules reach the ConfigMaps
-            for f in red-overview.json red-service.json logs.json; do grep -q -E "^  $f: " "$file" || fail "$values: dashboard $f is not in the ConfigMap"; done
-            grep -q -E 'chance-withdrawal-failed' "$file" || fail "$values: the WithdrawalFailed alert rule is missing"
-            grep -q -E 'chance-error-rate' "$file" || fail "$values: the error-rate alert rule is missing"
-            # the smoke test is a helm test hook
-            grep -q -E 'helm\.sh/hook"?:[[:space:]]*"?test' "$file" || fail "$values: the chart has no helm test hook (templates/tests/)"
+          for dashboard in helm/dashboards/*.json; do
+            jq empty "$dashboard" && echo "ok $dashboard"
           done
-          # prod switches the NetworkPolicies on
-          [[ "$(grep -c -E '^kind: NetworkPolicy$' render-prod.yaml)" == "3" ]] || fail "prod: expected three NetworkPolicies"
+          for config in compose.yaml demo/loki.yaml demo/prometheus.yml demo/grafana/alerting.yaml helm/alerting/rules.yaml; do
+            ruby -ryaml -e 'YAML.load_file(ARGV.first)' "$config" && echo "ok $config"
+          done
+
+      - name: Check the rules of the stack
+        run: |
+          # each helper reads $manifest and $variant, set by the loop at the bottom
+          die() { echo "::error::$variant: $1"; exit 1; }
+          present() { grep -q -E "$1" "$manifest" || die "$2"; }
+          absent() { if grep -n -E "$1" "$manifest"; then die "$2"; fi; }
+          count_is() { [[ "$(grep -c -E "$1" "$manifest")" == "$2" ]] || die "$3"; }
+
+          not_exposed() {
+            # nothing is reachable from outside the cluster: ClusterIP only, no Ingress, node port, host port or host network
+            absent 'type: (LoadBalancer|NodePort)|nodePort:|hostPort:|hostNetwork: true|^kind: (Ingress|HTTPRoute)' "part of the stack is exposed outside the cluster"
+          }
+          credentials_from_pipeline() {
+            # Grafana's admin password comes from the Secret the pipeline creates, the chart renders no Secret of its own
+            absent '^kind: Secret' "the chart renders a Secret; credentials come from the pipeline's Secret"
+            present 'secretKeyRef:' "Grafana does not read its admin password from a Secret"
+          }
+          four_components() {
+            # Fluent Bit (DaemonSet), Loki (StatefulSet), Prometheus and Grafana, and nothing else
+            present '^kind: DaemonSet$' "no DaemonSet rendered"
+            present '^kind: StatefulSet$' "no StatefulSet rendered"
+            count_is '^kind: (Deployment|StatefulSet|DaemonSet)$' 4 "expected exactly four workloads (Fluent Bit, Loki, Prometheus, Grafana)"
+            if grep -n -i -E 'image: .*(alertmanager|pushgateway|node-exporter|kube-state-metrics|memcached)' "$manifest"; then die "an extra component is rendered"; fi
+          }
+          data_on_claims() {
+            present 'volumeClaimTemplates:' "Loki has no PersistentVolumeClaim"
+            present '^kind: PersistentVolumeClaim$' "Prometheus has no PersistentVolumeClaim"
+          }
+          names_in_use() {
+            # the Service names the datasources and the smoke test address
+            local name
+            for name in loki prometheus-server grafana; do
+              present "^  name: \"?$name\"?\$" "no object called $name"
+            done
+          }
+          provisioning_present() {
+            local dashboard
+            for dashboard in red-overview.json red-service.json logs.json; do
+              present "^  $dashboard: " "dashboard $dashboard is not in the ConfigMap"
+            done
+            present 'chance-withdrawal-failed' "the WithdrawalFailed alert rule is missing"
+            present 'chance-error-rate' "the error-rate alert rule is missing"
+            present 'helm\.sh/hook"?:[[:space:]]*"?test' "the chart has no helm test hook (templates/tests/)"
+          }
+
+          for variant in dev prod; do
+            manifest="$RUNNER_TEMP/render/$variant.yaml"
+            not_exposed
+            credentials_from_pipeline
+            four_components
+            data_on_claims
+            names_in_use
+            provisioning_present
+          done
+
+          # only prod turns the NetworkPolicies on
+          variant=prod manifest="$RUNNER_TEMP/render/prod.yaml"
+          count_is '^kind: NetworkPolicy$' 3 "expected three NetworkPolicies"

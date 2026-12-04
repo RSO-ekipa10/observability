@@ -1,9 +1,5 @@
-# The cluster finds its targets by Pod annotations (helm/values.yaml, prometheus.scrapeConfigs); here they are listed.
-# The label service is what the annotation job takes from the Pod's chart name, so the dashboards work unchanged.
-global:
-  scrape_interval: 15s # 30 s in the cluster; shorter so a demo shows something sooner
-  evaluation_interval: 15s
-
+# Targets are listed here; the cluster discovers them from Pod annotations (prometheus.scrapeConfigs in helm/values.yaml).
+# The label service stands for the Pod's chart name there, which keeps the dashboards unchanged.
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -12,13 +8,17 @@ scrape_configs:
   - job_name: chance-services
     metrics_path: /metrics
     static_configs:
-      - targets: ["demo-service:9464"]
-        labels:
+      - labels:
           service: demo-service
           namespace: prod
-      # A real service running on this machine (METRICS_PORT 9464) instead of demo-service: uncomment and set
-      # service to its chart name.
-      # - targets: ["host.docker.internal:9464"]
-      #   labels:
+        targets: ["demo-service:9464"]
+      # To scrape a real service on this machine (METRICS_PORT 9464) instead of demo-service, enable this entry and
+      # use its chart name as service.
+      # - labels:
       #     service: markets
       #     namespace: prod
+      #   targets: ["host.docker.internal:9464"]
+
+global:
+  evaluation_interval: 15s
+  scrape_interval: 15s # the cluster uses 30 s; shorter here so a demo fills up quickly

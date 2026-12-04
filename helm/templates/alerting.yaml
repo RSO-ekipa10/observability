@@ -1,5 +1,8 @@
-# Grafana's provisioned alerting: the rules (alerting/rules.yaml, included as it is), one e-mail contact point and the
-# notification policy. Mounted at /etc/grafana/provisioning/alerting by grafana.extraConfigmapMounts.
+{{- /*
+  Provisioned Grafana alerting in one ConfigMap: the notification policy, an e-mail contact point and the rules, which
+  come from alerting/rules.yaml untouched. grafana.extraConfigmapMounts mounts it at /etc/grafana/provisioning/alerting.
+*/ -}}
+{{- $recipients := join ";" .Values.alerting.emailAddresses | quote -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,25 +10,25 @@ metadata:
   labels:
     {{- include "observability.labels" . | nindent 4 }}
 data:
-  rules.yaml: |-
-    {{- .Files.Get "alerting/rules.yaml" | nindent 4 }}
-  contactpoints.yaml: |
-    apiVersion: 1
-    contactPoints:
-      - orgId: 1
-        name: chance-alerts
-        receivers:
-          - uid: chance-alerts-email
-            type: email
-            settings:
-              addresses: {{ join ";" .Values.alerting.emailAddresses | quote }}
-              singleEmail: true
   policies.yaml: |
     apiVersion: 1
     policies:
-      - orgId: 1
-        receiver: chance-alerts
+      - receiver: chance-alerts
+        orgId: 1
         group_by: ["alertname", "service"]
         group_wait: 30s
         group_interval: 5m
         repeat_interval: 4h
+  contactpoints.yaml: |
+    apiVersion: 1
+    contactPoints:
+      - name: chance-alerts
+        orgId: 1
+        receivers:
+          - type: email
+            uid: chance-alerts-email
+            settings:
+              singleEmail: true
+              addresses: {{ $recipients }}
+  rules.yaml: |-
+    {{- .Files.Get "alerting/rules.yaml" | nindent 4 }}

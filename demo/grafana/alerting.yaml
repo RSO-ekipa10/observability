@@ -1,19 +1,19 @@
-# The chart's contact point and policy (helm/templates/alerting.yaml). Without an SMTP server nothing is sent; the alert
-# still shows as Firing under Alerting > Alert rules.
+# Contact point and policy as in helm/templates/alerting.yaml. With no SMTP server nothing is sent, but the rules still
+# show as Firing under Alerting > Alert rules.
 apiVersion: 1
-contactPoints:
-  - orgId: 1
-    name: chance-alerts
-    receivers:
-      - uid: chance-alerts-email
-        type: email
-        settings:
-          addresses: "chance-alerts@example.invalid"
-          singleEmail: true
 policies:
-  - orgId: 1
-    receiver: chance-alerts
+  - receiver: chance-alerts
+    orgId: 1
     group_by: ["alertname", "service"]
     group_wait: 30s
     group_interval: 5m
     repeat_interval: 4h
+contactPoints:
+  - name: chance-alerts
+    orgId: 1
+    receivers:
+      - type: email
+        uid: chance-alerts-email
+        settings:
+          singleEmail: true
+          addresses: "chance-alerts@example.invalid"

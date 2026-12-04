@@ -1,6 +1,8 @@
-# One key per file in dashboards/, mounted by the Grafana chart (grafana.dashboardsConfigMaps) and read by the file
-# provider "chance" (folder Chance). .Files.Get does not run templates, so Grafana's own double-brace legends and
-# $variables in the JSON are left alone.
+{{- /*
+  ConfigMap with one key per dashboards/*.json file; the Grafana chart mounts it (grafana.dashboardsConfigMaps) for the file
+  provider "chance" (folder Chance). Files.Get returns the text without rendering it, so Grafana's {{ }} legends and $variables
+  survive.
+*/ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -8,7 +10,7 @@ metadata:
   labels:
     {{- include "observability.labels" . | nindent 4 }}
 data:
-  {{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
-  {{ base $path }}: |-
-    {{- $.Files.Get $path | nindent 4 }}
+  {{- range $file, $_ := .Files.Glob "dashboards/*.json" }}
+  {{ base $file }}: |-
+    {{- $.Files.Get $file | nindent 4 }}
   {{- end }}

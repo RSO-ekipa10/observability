@@ -1,20 +1,20 @@
-# The chart's two datasources (helm/values.yaml, grafana.datasources) with the compose service names as addresses.
+# The two datasources of grafana.datasources in helm/values.yaml, addressed by compose service name.
 apiVersion: 1
 datasources:
-  - name: Prometheus
-    uid: prometheus
-    type: prometheus
-    access: proxy
-    url: http://prometheus:9090
-    isDefault: true
-    editable: false
-    jsonData:
-      timeInterval: 15s
   - name: Loki
-    uid: loki
     type: loki
+    uid: loki
     access: proxy
-    url: http://loki:3100
     editable: false
+    url: http://loki:3100
     jsonData:
       maxLines: 1000
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    editable: false
+    isDefault: true
+    url: http://prometheus:9090
+    jsonData:
+      timeInterval: 15s
