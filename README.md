@@ -36,13 +36,13 @@ Everything runs in the namespace `monitoring`.
 ## Sizing
 
 **The node** (ADR-039): one Standard_DS2_v2, 7 GiB. About 5.3 GiB is left for Pods after Kubernetes' own reservation
-`[assumed: AKS reserved-memory formula, 25 % of the first 4 GiB and 20 % of the next 4 GiB plus the eviction threshold; not read from the
-cluster, ADR-039 measures it at M1]`.
+(estimated with the AKS reserved-memory formula, 25 % of the first 4 GiB and 20 % of the next 4 GiB plus the eviction threshold;
+not read from the cluster, where ADR-039 has it measured).
 
 **What is already there** (memory requests in the `helm/values.yaml` of the other repositories): identity (Keycloak) 768 Mi,
 market-data 128 Mi, audit, markets, trading, market-maker, payments, tenants and the broker 96 Mi each, payment-provider 64 Mi,
 the gateway's token proxy 32 Mi, web 16 Mi: **1 680 Mi**. PostgreSQL and Traefik are not in a repository yet; **512 Mi** for both
-is an assumption `[assumed]`.
+is an estimate.
 
 **What this stack asks for:**
 
@@ -50,7 +50,7 @@ is an assumption `[assumed]`.
 |---|---|---|---|---|---|
 | Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); the buffer of the tail input is 5 MB; the limit allows a burst of lines |
 | Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
-| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are expected for the services `[assumed]`; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
+| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are estimated for the services; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
 | Grafana | 50m | 256 Mi | 512 Mi | none | 371 MiB in use in the demo with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, which takes it to 419 to 440 MiB); more than the request, 140 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
 | **Sum** | 180m | **512 Mi** | 1 408 Mi | 4 GiB | |
 
@@ -58,10 +58,10 @@ Total requests with what is already there: 1 680 + 512 + 512 = **2 704 Mi of abo
 node with room for the services' growth. The limits add up to more than that on purpose: a limit is a ceiling that costs nothing
 until used, and all of them are never reached together. The ADR estimates (Loki 256-600 Mi, Prometheus 256-512 Mi) were
 estimates too. The "in use" figures are `docker stats` of the local demo ([Run locally](#run-locally)) with the same memory limits, about
-five minutes after the start, 8 requests and 4 log lines a second; CPU was under 5 % of a core for each. At M1 the real use of every
-component is measured (ADR-039) and a request here moves if it is far off.
+five minutes after the start, 8 requests and 4 log lines a second; CPU was under 5 % of a core for each. The real use of every
+component is measured on the cluster (ADR-039), and a request here moves if it is far off.
 
-**Log volume and the 72 hours** `[assumed: estimated line sizes; the line count of the real services is not known]`:
+**Log volume and the 72 hours** (estimated: the line sizes are guesses and the line count of the real services is not known):
 a pino line with the agreed fields is about 300 to 500 bytes. Ordinary use is a few lines a second (about 1 GB a month
 uncompressed at 400 bytes and 1 line/s across all services). A load test of 200 requests a second for ten minutes writes 120 000 lines,
 about 48 MB; Loki compresses chunks several times over. Three days of the generous case (a load test a day plus ordinary use) are
@@ -151,6 +151,9 @@ same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and aler
 [`demo/prometheus.yml`](demo/prometheus.yml) (`host.docker.internal:9464`, with the chart name as `service`) and stop `demo-service`.
 The `service` field of its log lines becomes the label `app`.
 
+**Try the cluster's Fluent Bit labels against a Loki.** `scripts/cluster-chain-check.py` turns the rendered Fluent Bit ConfigMap into a configuration
+without Kubernetes: `helm template observability helm -f helm/values-dev.yaml --show-only charts/fluent-bit/templates/configmap.yaml | python3 scripts/cluster-chain-check.py [loki-host] > fluent-bit.conf`.
+
 ## REQ-20: one documented optimization based on the metrics
 
 The requirement asks that the collected metrics are used to make something faster, and that this is shown. It needs real traffic, so it
@@ -188,12 +191,11 @@ then `helm test observability -n monitoring --timeout 2m --logs`.
 
 **Before the first deploy:**
 
-1. The shared workflow has the input `build-image`.
-2. The namespace `monitoring` is created once by hand, and the organization secret `OBSERVABILITY_ENV` holds the lines `admin-user=admin` and
+1. The namespace `monitoring` is created once by hand, and the organization secret `OBSERVABILITY_ENV` holds the lines `admin-user=admin` and
    `admin-password=<a long random password>`. Without the Secret Grafana's Pod cannot start and the deploy rolls back.
-3. In the infrastructure repository: one line `observability = "production"` in `local.deploy_repositories` (the federated credential and the
+2. In the infrastructure repository: one line `observability = "production"` in `local.deploy_repositories` (the federated credential and the
    Azure variables for this repository) and the `production` environment limited to `main`.
-4. The first pull of the Grafana image is large (about 2 GB on disk): on a small node the first rollout may outlast the 5 minutes of
+3. The first pull of the Grafana image is large (about 2 GB on disk): on a small node the first rollout may outlast the 5 minutes of
    `--timeout`. If it rolls back for that reason, start the Pod once to pull the image, or raise the timeout for the first run.
 
 ## Update a chart
@@ -207,7 +209,7 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 ## Follow-ups and open questions
 
 1. **Not run in a cluster.** `helm template` and `kubeconform` pass; the first deploy is the first run in a cluster.
-2. **A network policy engine.** The NetworkPolicies of this chart do nothing without one (chosen at cluster creation); check at M1.
+2. **A network policy engine.** The NetworkPolicies of this chart do nothing without one (chosen at cluster creation); confirm which one the cluster has.
 3. **Grafana's e-mail.** Decide whether alerts go to an address (needs an SMTP server) or stay as visible alert state. **Open question for the team.**
 4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.

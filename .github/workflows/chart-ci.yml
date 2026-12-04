@@ -136,7 +136,10 @@ jobs:
           credentials_from_pipeline() {
             # Grafana's admin password comes from the Secret the pipeline creates, the chart renders no Secret of its own
             absent '^kind: Secret' "the chart renders a Secret; credentials come from the pipeline's Secret"
-            present 'secretKeyRef:' "Grafana does not read its admin password from a Secret"
+            # the optional SMTP refs are secretKeyRefs too, so look at the admin password variable itself
+            if ! grep -A3 'GF_SECURITY_ADMIN_PASSWORD' "$manifest" | grep -q 'observability-env'; then
+              die "Grafana does not read its admin password from the Secret observability-env"
+            fi
           }
           four_components() {
             # Fluent Bit (DaemonSet), Loki (StatefulSet), Prometheus and Grafana, and nothing else
