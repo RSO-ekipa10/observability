@@ -1,26 +1,26 @@
 apiVersion: v2
 name: observability
-description: Logging and metrics of Chance on one small node. Fluent Bit ships the services' container logs to Loki, which stores them, one Prometheus server scrapes the Pods' metrics, and Grafana shows both; the official charts are pinned, vendored dependencies, next to NetworkPolicies and a smoke test.
 type: application
-# Bump on every change to the chart. appVersion labels this chart's own releases; each component has its own version.
+description: Observability stack of Chance for one small node; Fluent Bit collects the services' container logs into Loki, a single Prometheus server scrapes the Pods' metrics and Grafana shows both. Wraps the official charts as pinned, vendored dependencies and adds NetworkPolicies and a smoke test.
+# Raise on every change to the chart. appVersion labels this chart's own releases; each component has its own version.
 version: 0.1.0
 appVersion: "0.1.0"
+# Exact versions only, never ranges. The packaged charts are committed under charts/, so the pipeline needs no network.
 dependencies:
-  # One exact version each, never a range; the packaged charts are committed in charts/, so the pipeline needs no network.
-  # Fluent Bit 5.1.3, from the Fluent Bit project's own chart repository.
+  # Fluent Bit 5.1.3; the chart repository is the Fluent Bit project's own.
   - name: fluent-bit
-    version: 0.58.3
     repository: https://fluent.github.io/helm-charts
-  # Loki 3.7.9, from grafana-community: the loki chart in grafana/helm-charts is now the Grafana Enterprise Logs chart.
+    version: 0.58.3
+  # Loki 3.7.9; grafana-community, because the loki chart in grafana/helm-charts became the Grafana Enterprise Logs chart.
   - name: loki
+    repository: https://grafana-community.github.io/helm-charts
     version: 21.2.1
-    repository: https://grafana-community.github.io/helm-charts
-  # Prometheus 3.16.0, the server only: Alertmanager, Pushgateway, node exporter and kube-state-metrics are switched off in
-  # values.yaml (ADR-036: no operator stack).
+  # Prometheus 3.16.0, server only (ADR-036: no operator stack). Alertmanager, Pushgateway, node exporter and
+  # kube-state-metrics are switched off in values.yaml.
   - name: prometheus
-    version: 29.47.1
     repository: https://prometheus-community.github.io/helm-charts
-  # Grafana 13.3.1, from grafana-community: the grafana chart in grafana/helm-charts is deprecated.
+    version: 29.47.1
+  # Grafana 13.3.1; grafana-community, because the grafana chart in grafana/helm-charts is deprecated.
   - name: grafana
-    version: 14.4.1
     repository: https://grafana-community.github.io/helm-charts
+    version: 14.4.1

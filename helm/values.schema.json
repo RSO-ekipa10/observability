@@ -1,11 +1,44 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "Values of the observability chart",
-  "description": "Refuses what would break the contract of the stack: the Service names that the datasources and the smoke test use, ClusterIP only, no password in a values file, no Alertmanager or other extra Pods, Loki on its claim. Keys under fluent-bit, loki, prometheus and grafana belong to the official charts and are checked only where this chart depends on them.",
+  "description": "Guards the contract of the stack: the Service names used by the datasources and the smoke test, ClusterIP only, no password in a values file, no Alertmanager or other extra Pods, Loki on a claim. Keys under fluent-bit, loki, prometheus and grafana belong to the official charts and are only checked where this chart relies on them.",
   "type": "object",
   "additionalProperties": false,
+  "definitions": {
+    "off": {
+      "type": "object",
+      "properties": { "enabled": { "const": false } }
+    },
+    "clusterIP": {
+      "type": "object",
+      "properties": { "type": { "const": "ClusterIP" } }
+    },
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+(Mi|Gi)$"
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "size": { "$ref": "#/definitions/quantity" }
+      }
+    }
+  },
   "properties": {
     "global": { "type": "object" },
+    "smokeTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {
+        "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$", "description": "Tag plus digest, so the image cannot change under the tag" }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "alerting": {
       "type": "object",
       "additionalProperties": false,
@@ -15,31 +48,61 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[^@\\s;]+@[^@\\s;]+\\.[^@\\s;]+$" },
-          "description": "Not secrets. The SMTP user and password are, and come from the Secret observability-env"
+          "description": "Addresses are not secrets; the SMTP user and password are, and come from the Secret observability-env"
         }
       }
     },
-    "networkPolicy": {
+    "grafana": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": { "enabled": { "type": "boolean" } }
-    },
-    "smokeTest": {
-      "type": "object",
-      "additionalProperties": false,
+      "description": "There is no adminPassword: the admin login is read from the Secret named in admin.existingSecret",
+      "required": ["admin"],
+      "not": { "required": ["adminPassword"] },
       "properties": {
-        "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$", "description": "Pinned by digest" }
-      },
-      "required": ["image"]
+        "fullnameOverride": { "const": "grafana", "description": "Keeps the Service grafana:80 that the smoke test calls" },
+        "admin": {
+          "type": "object",
+          "required": ["existingSecret"],
+          "properties": {
+            "existingSecret": { "type": "string", "minLength": 1, "description": "Created by the pipeline (observability-env)" }
+          }
+        },
+        "service": { "$ref": "#/definitions/clusterIP" },
+        "ingress": { "$ref": "#/definitions/off" },
+        "route": {
+          "type": "object",
+          "properties": { "main": { "$ref": "#/definitions/off" } }
+        },
+        "envRenderSecret": {
+          "type": "object",
+          "maxProperties": 0,
+          "description": "Anything set here is kept in the release history; secrets come from the pipeline's Secret instead"
+        }
+      }
     },
-    "fluent-bit": {
+    "prometheus": {
       "type": "object",
       "properties": {
-        "fullnameOverride": { "const": "fluent-bit", "description": "The name that the NetworkPolicy of Loki admits" },
-        "config": {
+        "alertmanager": {
+          "type": "object",
+          "properties": { "enabled": { "const": false, "description": "Server only, no further Pods (ADR-036)" } }
+        },
+        "prometheus-pushgateway": { "$ref": "#/definitions/off" },
+        "prometheus-node-exporter": { "$ref": "#/definitions/off" },
+        "kube-state-metrics": { "$ref": "#/definitions/off" },
+        "server": {
           "type": "object",
           "properties": {
-            "outputs": { "type": "string", "pattern": "Name\\s+loki", "description": "The logs go to Loki" }
+            "fullnameOverride": { "const": "prometheus-server", "description": "Keeps the Service prometheus-server:80 that the smoke test calls" },
+            "retention": { "type": "string", "pattern": "^[0-9]+[mhdwy]$", "description": "A duration such as 3d; kept short on purpose (README, Sizing)" },
+            "service": { "$ref": "#/definitions/clusterIP" },
+            "ingress": { "$ref": "#/definitions/off" },
+            "persistentVolume": {
+              "type": "object",
+              "properties": {
+                "enabled": { "const": true },
+                "size": { "$ref": "#/definitions/quantity" }
+              }
+            }
           }
         }
       }
@@ -47,12 +110,14 @@
     "loki": {
       "type": "object",
       "properties": {
-        "fullnameOverride": { "const": "loki", "description": "Keeps the Service name loki:3100 that the clients and the smoke test use" },
+        "fullnameOverride": { "const": "loki", "description": "Keeps the Service loki:3100 that the clients and the smoke test call" },
         "deploymentMode": { "const": "SingleBinary", "description": "One process (ADR-035)" },
+        "ingress": { "$ref": "#/definitions/off" },
+        "gateway": { "$ref": "#/definitions/off" },
         "loki": {
           "type": "object",
           "properties": {
-            "auth_enabled": { "const": false, "description": "The clients send no tenant header" },
+            "auth_enabled": { "const": false, "description": "No client sends a tenant header" },
             "storage": { "type": "object", "properties": { "type": { "const": "filesystem" } } }
           }
         },
@@ -60,71 +125,29 @@
           "type": "object",
           "properties": {
             "replicas": { "const": 1 },
-            "service": { "type": "object", "properties": { "type": { "const": "ClusterIP" } } },
+            "service": { "$ref": "#/definitions/clusterIP" },
             "persistence": {
               "type": "object",
               "properties": {
-                "enabled": { "const": true, "description": "Without a claim the logs are lost at every restart" },
-                "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
-              }
-            }
-          }
-        },
-        "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
-        "gateway": { "type": "object", "properties": { "enabled": { "const": false } } }
-      }
-    },
-    "prometheus": {
-      "type": "object",
-      "properties": {
-        "alertmanager": { "type": "object", "properties": { "enabled": { "const": false, "description": "The server only, no extra Pods (ADR-036)" } } },
-        "prometheus-pushgateway": { "type": "object", "properties": { "enabled": { "const": false } } },
-        "prometheus-node-exporter": { "type": "object", "properties": { "enabled": { "const": false } } },
-        "kube-state-metrics": { "type": "object", "properties": { "enabled": { "const": false } } },
-        "server": {
-          "type": "object",
-          "properties": {
-            "fullnameOverride": { "const": "prometheus-server", "description": "The Service prometheus-server:80 that the smoke test uses" },
-            "retention": { "type": "string", "pattern": "^[0-9]+[mhdwy]$", "description": "Short on purpose (README, Sizing)" },
-            "service": { "type": "object", "properties": { "type": { "const": "ClusterIP" } } },
-            "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
-            "persistentVolume": {
-              "type": "object",
-              "properties": {
-                "enabled": { "const": true },
-                "size": { "type": "string", "pattern": "^[0-9]+(Mi|Gi)$" }
+                "enabled": { "const": true, "description": "Without a claim every restart loses the logs" },
+                "size": { "$ref": "#/definitions/quantity" }
               }
             }
           }
         }
       }
     },
-    "grafana": {
+    "fluent-bit": {
       "type": "object",
-      "description": "No adminPassword key: the password comes from the Secret named in admin.existingSecret",
-      "not": { "required": ["adminPassword"] },
       "properties": {
-        "fullnameOverride": { "const": "grafana", "description": "The Service grafana:80 that the smoke test uses" },
-        "admin": {
+        "fullnameOverride": { "const": "fluent-bit", "description": "The name that the NetworkPolicy of Loki lets in" },
+        "config": {
           "type": "object",
           "properties": {
-            "existingSecret": { "type": "string", "minLength": 1, "description": "The Secret that the pipeline creates (observability-env)" }
-          },
-          "required": ["existingSecret"]
-        },
-        "service": { "type": "object", "properties": { "type": { "const": "ClusterIP" } } },
-        "ingress": { "type": "object", "properties": { "enabled": { "const": false } } },
-        "route": {
-          "type": "object",
-          "properties": { "main": { "type": "object", "properties": { "enabled": { "const": false } } } }
-        },
-        "envRenderSecret": {
-          "type": "object",
-          "maxProperties": 0,
-          "description": "A value here would stay in the release history; secrets come from the pipeline's Secret"
+            "outputs": { "type": "string", "pattern": "Name\\s+loki", "description": "The logs must be shipped to Loki" }
+          }
         }
-      },
-      "required": ["admin"]
+      }
     }
   }
 }

@@ -1,15 +1,14 @@
-# Dev (local cluster): smaller claims, shorter retention; no NetworkPolicy, a local cluster rarely has an engine.
-loki:
-  loki:
-    limits_config:
-      retention_period: 24h
-      reject_old_samples_max_age: 24h
-  singleBinary:
-    persistence:
-      size: 1Gi
+# Local cluster: 1Gi claims and one day of data. No NetworkPolicy (networkPolicy.enabled stays false), since a local
+# cluster rarely runs a policy engine.
 prometheus:
   server:
-    retention: 1d
+    persistentVolume: { size: 1Gi }
     retentionSize: 512MB
-    persistentVolume:
-      size: 1Gi
+    retention: 1d
+loki:
+  singleBinary:
+    persistence: { size: 1Gi }
+  loki:
+    limits_config:
+      reject_old_samples_max_age: 24h
+      retention_period: 24h

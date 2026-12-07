@@ -1,365 +1,64 @@
-# Defaults, which are the prod sizes: one small node (README, "Sizing"). values-dev.yaml and values-prod.yaml override
-# them. The chart builds no image of its own, so the pipeline passes no image values.
+# Defaults of the chart, which are also the prod sizes for one small node (README, "Sizing"); values-dev.yaml and
+# values-prod.yaml change a few of them. Nothing here is an image of our own, so the pipeline passes no image values.
 #
-# Everything under `fluent-bit`, `loki`, `prometheus` and `grafana` is that official chart's values (list them with `helm show values
-# charts/<name>-<version>.tgz`); only what differs from its defaults is set, each with the reason. The other keys
-# belong to this chart. Everything runs in the namespace `monitoring`.
-
-# Who gets the alerts. The contact point is an e-mail one; while Grafana has no SMTP server (grafana.grafana.ini.smtp.enabled
-# is false) nothing can be sent, and an alert stays visible as Firing under Alerting > Alert rules (README, "Alerts").
-# Addresses are not secrets; the SMTP user and password are, and come from the Secret observability-env.
-alerting:
-  emailAddresses: ["chance-alerts@example.invalid"]
-
-# Who may connect inside the namespace. Off here, on in values-prod.yaml.
-networkPolicy:
-  enabled: false
-
-# Image of the `helm test` Pod, which asks the three servers whether they are up. Pinned by tag and digest.
-smokeTest:
-  image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+# The blocks grafana, prometheus, loki and fluent-bit are the values of those official charts (`helm show values` on the
+# archive in charts/ lists them all). Only what differs from the chart's default is set, and the reason stands next to
+# it. The blocks smokeTest, networkPolicy and alerting at the end belong to this chart. All of it runs in the namespace
+# monitoring.
 
 # ---------------------------------------------------------------------------------------------------------------
-# Fluent Bit: a DaemonSet (one Pod per node) that tails the container logs of the namespaces prod and monitoring, parses
-# the JSON line of each service, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
-fluent-bit:
-  fullnameOverride: fluent-bit
-  image:
-    tag: 5.1.3
-    digest: sha256:c5542543523c9678398dd78d927c05e8425ec15b038f226b67b3b019b1a70845
-  # Its own metrics (records read, shipped, retried), found by the same three annotations as the services'.
-  podAnnotations:
-    prometheus.io/scrape: "true"
-    prometheus.io/port: "2020"
-    prometheus.io/path: /api/v1/metrics/prometheus
-  # Small on purpose: 16Mi requested, 96Mi as the ceiling for a burst of lines.
-  resources:
-    requests:
-      cpu: 25m
-      memory: 16Mi
-    limits:
-      memory: 96Mi
-  flush: 5
-  testFramework:
-    enabled: false
-  config:
-    inputs: |
-      [INPUT]
-          Name tail
-          # The kubelet names the files <pod>_<namespace>_<container>-<id>.log; one pattern per namespace read.
-          # Excluding Fluent Bit's own log keeps it from shipping what it writes about shipping.
-          Path /var/log/containers/*_prod_*.log,/var/log/containers/*_monitoring_*.log
-          Exclude_Path /var/log/containers/*_monitoring_fluent-bit-*.log
-          # AKS runs containerd (CRI lines); json-file lines from Docker parse too.
-          multiline.parser docker, cri
-          Tag kube.*
-          Mem_Buf_Limit 5MB
-          Skip_Long_Lines On
-          Refresh_Interval 10
-          # Read offsets survive a restart of the Pod: no line is lost or sent twice.
-          DB /var/log/flb_kube.db
-          DB.sync normal
-    filters: |
-      [FILTER]
-          Name kubernetes
-          Match kube.*
-          Kube_URL https://kubernetes.default.svc:443
-          # A JSON line is unpacked into record fields (level, msg, tenantId, correlationId, ...); any other line
-          # (stack trace, banner) is kept whole in the field "log".
-          Merge_Log On
-          Keep_Log Off
-          Labels On
-          Annotations Off
-          K8S-Logging.Parser Off
-          K8S-Logging.Exclude Off
-      [FILTER]
-          # Moves the Kubernetes metadata to the top level (k8s_pod_name, k8s_labels, ...) so the output can name it.
-          Name nest
-          Match kube.*
-          Operation lift
-          Nested_under kubernetes
-          Add_prefix k8s_
-    outputs: |
-      [OUTPUT]
-          Name loki
-          Match kube.*
-          Host loki
-          Port 3100
-          # Only labels with few values: Loki keeps one stream per label combination, so an id as a label would
-          # explode the stream count. namespace and app locate the line; tenant is the field tenantId and is absent
-          # when the line has none. Everything else, correlationId too, is found by searching the line text.
-          Labels job=fluent-bit, namespace=$k8s_namespace_name, app=$k8s_labels['app.kubernetes.io/name'], tenant=$tenantId
-          Remove_Keys k8s_labels,k8s_namespace_name,k8s_pod_id,k8s_docker_id,k8s_container_hash,k8s_container_image,k8s_host
-          Line_Format json
-
-# ---------------------------------------------------------------------------------------------------------------
-# Loki: single binary (all targets in one process), filesystem storage on one small claim, three days of retention.
-loki:
-  fullnameOverride: loki
-  loki:
-    # Not multi-tenant: Chance tenants are a label, not Loki tenants.
-    auth_enabled: false
-    image:
-      tag: 3.7.9
-      digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
-    commonConfig:
-      replication_factor: 1
-    storage:
-      type: filesystem
-    schemaConfig:
-      configs:
-        - from: "2024-04-01"
-          store: tsdb
-          object_store: filesystem
-          schema: v13
-          index:
-            prefix: index_
-            period: 24h
-    limits_config:
-      # 72 h, enforced by the compactor below; reject_old_samples keeps late lines from outliving it.
-      retention_period: 72h
-      reject_old_samples: true
-      reject_old_samples_max_age: 72h
-      volume_enabled: true
-      # Caps for the small node: a runaway logger hits these before it fills the claim.
-      ingestion_rate_mb: 4
-      ingestion_burst_size_mb: 8
-      per_stream_rate_limit: 3MB
-    compactor:
-      working_directory: /var/loki/retention
-      retention_enabled: true
-      delete_request_store: filesystem
-      compaction_interval: 10m
-      retention_delete_delay: 2h
-    # 50 MB query cache inside the process (ADR-035). The chart's own caches are memcached Pods that reserve
-    # gigabytes by default and are switched off below.
-    query_range:
-      cache_results: true
-      results_cache:
-        cache:
-          embedded_cache:
-            enabled: true
-            max_size_mb: 50
-    server:
-      log_level: warn
-    analytics:
-      reporting_enabled: false
-  deploymentMode: SingleBinary
-  singleBinary:
-    replicas: 1
-    # One replica: a PodDisruptionBudget would either protect nothing or block every node drain.
-    podDisruptionBudget:
-      enabled: false
-    persistence:
-      enabled: true
-      size: 2Gi
-    # The request covers the expected log volume (README, "Sizing"); the limit is a ceiling. The chart sets the Go
-    # soft memory limit to 85 % of the limit.
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        memory: 384Mi
-  # Only the single binary: no gateway (clients use the Service loki directly), no canary, no caches, and no
-  # scalable or distributed targets.
-  gateway:
-    enabled: false
-  lokiCanary:
-    enabled: false
-  test:
-    enabled: false
-  chunksCache:
-    enabled: false
-  resultsCache:
-    enabled: false
-  monitoring:
-    selfMonitoring:
-      enabled: false
-  sidecar:
-    rules:
-      enabled: false
-  backend:
-    replicas: 0
-  read:
-    replicas: 0
-  write:
-    replicas: 0
-  ingester:
-    replicas: 0
-  querier:
-    replicas: 0
-  queryFrontend:
-    replicas: 0
-  queryScheduler:
-    replicas: 0
-  distributor:
-    replicas: 0
-  compactor:
-    replicas: 0
-  indexGateway:
-    replicas: 0
-  bloomGateway:
-    replicas: 0
-
-# ---------------------------------------------------------------------------------------------------------------
-# Prometheus: the server only (ADR-036). No Alertmanager, no Pushgateway, no node exporter, no
-# kube-state-metrics: each would be one more Pod on a node with no room to spare.
-prometheus:
-  alertmanager:
-    enabled: false
-  prometheus-pushgateway:
-    enabled: false
-  prometheus-node-exporter:
-    enabled: false
-  kube-state-metrics:
-    enabled: false
-  configmapReload:
-    prometheus:
-      image:
-        tag: v0.95.2
-        digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
-      resources:
-        requests:
-          cpu: 5m
-          memory: 16Mi
-        limits:
-          memory: 32Mi
-  server:
-    # The Service prometheus-server:80 that the smoke test uses.
-    fullnameOverride: prometheus-server
-    image:
-      tag: v3.16.0
-      digest: sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
-    global:
-      # 30 s halves the stored samples against the default 15 s; a 5-minute rate still has ten points.
-      scrape_interval: 30s
-      scrape_timeout: 10s
-      evaluation_interval: 30s
-    # Three days or 1 GB, whichever comes first (README, "Sizing").
-    retention: 3d
-    retentionSize: 1GB
-    persistentVolume:
-      enabled: true
-      size: 2Gi
-    # The demo held 1 100 series in 50 MiB; about 4 000 are expected (README, "Sizing"), well within this request.
-    resources:
-      requests:
-        cpu: 50m
-        memory: 96Mi
-      limits:
-        memory: 384Mi
-  # Three jobs stay on. Itself; the Pods annotated prometheus.io/scrape="true" with a port and a path (Fluent Bit, the
-  # services on 9464); and the node's cAdvisor, reduced to four container series. The chart's other jobs are off.
-  scrapeConfigs:
-    prometheus:
-      enabled: true
-    kubernetes-pods:
-      enabled: true
-      # The list replaces the chart's own: annotation-driven discovery plus the labels namespace, pod and service.
-      relabel_configs:
-        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
-          action: keep
-          regex: "true"
-        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
-          action: replace
-          target_label: __metrics_path__
-          regex: (.+)
-        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
-          action: replace
-          regex: (\d+);((([0-9]+?)(\.|$)){4})
-          replacement: $2:$1
-          target_label: __address__
-        - source_labels: [__meta_kubernetes_pod_phase]
-          action: drop
-          regex: Pending|Succeeded|Failed|Completed
-        - source_labels: [__meta_kubernetes_namespace]
-          target_label: namespace
-        - source_labels: [__meta_kubernetes_pod_name]
-          target_label: pod
-        # service = the chart name, which each service chart sets on its Pods.
-        - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
-          target_label: service
-    kubernetes-nodes-cadvisor:
-      enabled: true
-      metric_relabel_configs:
-        - source_labels: [__name__]
-          action: keep
-          regex: container_(memory_working_set_bytes|cpu_usage_seconds_total|network_receive_bytes_total|network_transmit_bytes_total)
-        # An empty container label marks the cgroup total, which would double count.
-        - source_labels: [container]
-          action: drop
-          regex: ""
-    kubernetes-api-servers:
-      enabled: false
-    kubernetes-nodes:
-      enabled: false
-    kubernetes-service-endpoints:
-      enabled: false
-    kubernetes-service-endpoints-slow:
-      enabled: false
-    prometheus-pushgateway:
-      enabled: false
-    kubernetes-services:
-      enabled: false
-    kubernetes-pods-slow:
-      enabled: false
-
-# ---------------------------------------------------------------------------------------------------------------
-# Grafana: one UI over Loki and Prometheus. Datasources are provisioned from this file, so a restarted Pod or a new
-# cluster needs no clicking, and nothing is stored on a disk.
+# Grafana: the UI over Loki and Prometheus. Datasources, dashboards and alert rules are provisioned from files, so a
+# restarted Pod or a fresh cluster needs no clicking, and no disk is involved.
 grafana:
   fullnameOverride: grafana
   image:
     tag: 13.3.1-distroless
-    # This chart's key for the digest; it takes the hex without the "sha256:" prefix.
+    # This chart calls the digest `sha` and wants the hex part without the "sha256:" prefix.
     sha: 54e297ac67e2b72572f926892f4e06074dc4f79f2a56ed9a9ca9a88a46f28733
-  testFramework:
-    enabled: false
-  # The chart's ClusterRole serves sidecars that read ConfigMaps of other namespaces; none runs here.
-  rbac:
-    create: false
-  # Admin login from the Secret observability-env, which the pipeline fills from the organization secret OBSERVABILITY_ENV
-  # (keys admin-user and admin-password). No password in any values file; the schema refuses one.
+  testFramework: { enabled: false }
+  persistence: { enabled: false }
+  # The chart's ClusterRole is for sidecars that read ConfigMaps of other namespaces. There are none.
+  rbac: { create: false }
+  # ClusterIP without an Ingress: people open Grafana with kubectl port-forward (README, "Open Grafana").
+  service: { type: ClusterIP, port: 80 }
+  # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the pipeline
+  # fills from the organization secret OBSERVABILITY_ENV. No password in a values file; the schema refuses one.
   admin:
     existingSecret: observability-env
     userKey: admin-user
     passwordKey: admin-password
-  # ClusterIP and no Ingress: Grafana is opened with kubectl port-forward (README, "Open Grafana").
-  service:
-    type: ClusterIP
-    port: 80
-  persistence:
-    enabled: false
-  # The demo used 371 MiB with the plugin preinstall disabled (419 to 440 MiB without that), so the request is below it and
-  # the limit is the margin (README, "Sizing"); the real use is measured on the cluster.
+  # Measured in the demo: 371 MiB with the plugin preinstall off (419 to 440 MiB with it). The request sits below that,
+  # the limit leaves the margin, and the real figure is to be read off the cluster (README, "Sizing").
   resources:
-    requests:
-      cpu: 50m
-      memory: 256Mi
-    limits:
-      memory: 512Mi
-  # SMTP credentials of the contact point: read from the same Secret when the keys exist.
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  # SMTP credentials for the e-mail contact point, taken from the same Secret if it has the keys.
   envValueFrom:
     GF_SMTP_USER:
-      secretKeyRef:
-        name: observability-env
-        key: smtp-user
-        optional: true
+      secretKeyRef: { name: observability-env, key: smtp-user, optional: true }
     GF_SMTP_PASSWORD:
-      secretKeyRef:
-        name: observability-env
-        key: smtp-password
-        optional: true
+      secretKeyRef: { name: observability-env, key: smtp-password, optional: true }
+  grafana.ini:
+    # Grafana 13 would download 16 bundled plugins at start and hold them in memory; no dashboard here uses one.
+    plugins: { preinstall_disabled: true }
+    analytics:
+      reporting_enabled: false
+      check_for_updates: false
+      check_for_plugin_updates: false
+    news: { news_feed_enabled: false }
+    security: { disable_gravatar: true }
+    users: { allow_sign_up: false }
+    unified_alerting: { enabled: true }
+    # Unified alerting replaces this older system.
+    alerting: { enabled: false }
+    # JSON on stdout, the same as the services write, so Fluent Bit ships Grafana's own log as well.
+    log: { mode: console }
+    log.console: { format: json }
+    # Mail stays off until an SMTP server exists (README, "Alerts"): set host and from_address first, then enabled.
+    smtp: { enabled: false }
   datasources:
     datasources.yaml:
       apiVersion: 1
-      # Removes a datasource of the same name that someone created in the UI, so the file stays the only source.
-      deleteDatasources:
-        - name: Prometheus
-          orgId: 1
-        - name: Loki
-          orgId: 1
       datasources:
         - name: Prometheus
           uid: prometheus
@@ -368,62 +67,268 @@ grafana:
           url: http://prometheus-server:80
           isDefault: true
           editable: false
-          jsonData:
-            timeInterval: 30s
+          jsonData: { timeInterval: 30s }
         - name: Loki
           uid: loki
           type: loki
           access: proxy
           url: http://loki:3100
           editable: false
-          jsonData:
-            maxLines: 1000
-  # The dashboards are the files in helm/dashboards/, put into the ConfigMap chance-dashboards by templates/dashboards.yaml.
+          jsonData: { maxLines: 1000 }
+      # A datasource of the same name made in the UI is deleted first, so this file stays the only source.
+      deleteDatasources:
+        - { name: Prometheus, orgId: 1 }
+        - { name: Loki, orgId: 1 }
+  # The dashboards are the files in helm/dashboards/; templates/dashboards.yaml puts them into the ConfigMap
+  # chance-dashboards, which dashboardsConfigMaps hands to the provider below.
+  dashboardsConfigMaps: { chance: chance-dashboards }
   dashboardProviders:
     dashboardproviders.yaml:
       apiVersion: 1
       providers:
         - name: chance
+          type: file
           orgId: 1
           folder: Chance
-          type: file
           disableDeletion: true
           allowUiUpdates: false
           updateIntervalSeconds: 60
-          options:
-            path: /var/lib/grafana/dashboards/chance
-  dashboardsConfigMaps:
-    chance: chance-dashboards
-  # Alert rules, contact point and notification policy: the ConfigMap chance-alerting (templates/alerting.yaml).
+          options: { path: /var/lib/grafana/dashboards/chance }
+  # Alert rules, contact point and notification policy come from the ConfigMap chance-alerting (templates/alerting.yaml).
   extraConfigmapMounts:
     - name: chance-alerting
-      mountPath: /etc/grafana/provisioning/alerting
       configMap: chance-alerting
+      mountPath: /etc/grafana/provisioning/alerting
       readOnly: true
-  grafana.ini:
-    # Grafana 13 downloads 16 bundled plugins at start and keeps them in memory; the dashboards use none of them.
-    plugins:
-      preinstall_disabled: true
-    analytics:
-      reporting_enabled: false
-      check_for_updates: false
-      check_for_plugin_updates: false
-    news:
-      news_feed_enabled: false
-    security:
-      disable_gravatar: true
-    users:
-      allow_sign_up: false
-    unified_alerting:
+
+# ---------------------------------------------------------------------------------------------------------------
+# Prometheus: the server alone (ADR-036). Alertmanager, Pushgateway, node exporter and kube-state-metrics would each be
+# another Pod on a node that has no room to spare.
+prometheus:
+  alertmanager: { enabled: false }
+  prometheus-pushgateway: { enabled: false }
+  prometheus-node-exporter: { enabled: false }
+  kube-state-metrics: { enabled: false }
+  configmapReload:
+    prometheus:
+      image:
+        tag: v0.95.2
+        digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+      resources:
+        requests: { cpu: 5m, memory: 16Mi }
+        limits: { memory: 32Mi }
+  server:
+    # Gives the Service prometheus-server:80, which the datasource and the smoke test address.
+    fullnameOverride: prometheus-server
+    # Whichever comes first: three days or 1 GB (README, "Sizing").
+    retention: 3d
+    retentionSize: 1GB
+    persistentVolume: { enabled: true, size: 2Gi }
+    global:
+      # Every 30 s stores half the samples of the default 15 s and a 5-minute rate still has ten points.
+      scrape_interval: 30s
+      evaluation_interval: 30s
+      scrape_timeout: 10s
+    image:
+      digest: sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
+      tag: v3.16.0
+    # The demo held 1 100 series in 50 MiB and about 4 000 are expected (README, "Sizing"), which this request covers.
+    resources:
+      requests: { cpu: 50m, memory: 96Mi }
+      limits: { memory: 384Mi }
+  # Three scrape jobs remain: Prometheus itself, every Pod annotated prometheus.io/scrape="true" (Fluent Bit, and the
+  # services on port 9464) and the nodes' cAdvisor cut down to four container series. The chart's other jobs are off.
+  scrapeConfigs:
+    kubernetes-api-servers: { enabled: false }
+    kubernetes-nodes: { enabled: false }
+    kubernetes-service-endpoints: { enabled: false }
+    kubernetes-service-endpoints-slow: { enabled: false }
+    kubernetes-services: { enabled: false }
+    kubernetes-pods-slow: { enabled: false }
+    prometheus-pushgateway: { enabled: false }
+    prometheus: { enabled: true }
+    kubernetes-nodes-cadvisor:
       enabled: true
-    # The legacy alerting, which unified alerting replaces.
-    alerting:
-      enabled: false
-    # JSON lines on stdout like the services, so Fluent Bit ships Grafana's own log too.
-    log:
-      mode: console
-    log.console:
-      format: json
-    # No e-mail until an SMTP server is set (README, "Alerts"): host and from_address first, then enabled.
-    smtp:
-      enabled: false
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          action: keep
+          regex: container_(memory_working_set_bytes|cpu_usage_seconds_total|network_receive_bytes_total|network_transmit_bytes_total)
+        # A container label that is empty marks the cgroup total, which would be counted twice.
+        - { source_labels: [container], action: drop, regex: "" }
+    kubernetes-pods:
+      enabled: true
+      # Replaces the chart's list: discovery by annotation, plus the labels namespace, pod and service.
+      relabel_configs:
+        - { source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape], action: keep, regex: "true" }
+        - { source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path], action: replace, target_label: __metrics_path__, regex: "(.+)" }
+        - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+          action: replace
+          target_label: __address__
+          regex: '(\d+);((([0-9]+?)(\.|$)){4})'
+          replacement: "$2:$1"
+        - { source_labels: [__meta_kubernetes_pod_phase], action: drop, regex: "Pending|Succeeded|Failed|Completed" }
+        - { source_labels: [__meta_kubernetes_namespace], target_label: namespace }
+        - { source_labels: [__meta_kubernetes_pod_name], target_label: pod }
+        # service is the chart name, which every service chart sets as the app.kubernetes.io/name of its Pods.
+        - { source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], target_label: service }
+
+# ---------------------------------------------------------------------------------------------------------------
+# Loki: a single binary (every target in one process) with filesystem storage on one small claim, three days of logs.
+loki:
+  fullnameOverride: loki
+  deploymentMode: SingleBinary
+  loki:
+    # One tenant: the Chance tenants are a label, not Loki tenants.
+    auth_enabled: false
+    image:
+      tag: 3.7.9
+      digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
+    commonConfig: { replication_factor: 1 }
+    storage: { type: filesystem }
+    schemaConfig:
+      configs:
+        - from: "2024-04-01"
+          store: tsdb
+          object_store: filesystem
+          schema: v13
+          index: { prefix: index_, period: 24h }
+    limits_config:
+      # Three days, deleted by the compactor below. reject_old_samples stops a late line from outliving that.
+      retention_period: 72h
+      reject_old_samples: true
+      reject_old_samples_max_age: 72h
+      volume_enabled: true
+      # Ceilings for the small node: a logger gone wild hits them before it fills the claim.
+      ingestion_rate_mb: 4
+      ingestion_burst_size_mb: 8
+      per_stream_rate_limit: 3MB
+    compactor:
+      retention_enabled: true
+      delete_request_store: filesystem
+      working_directory: /var/loki/retention
+      compaction_interval: 10m
+      retention_delete_delay: 2h
+    # A 50 MB query cache inside the process (ADR-035). The chart's own caches are memcached Pods that reserve gigabytes
+    # by default; they are switched off further down.
+    query_range:
+      cache_results: true
+      results_cache:
+        cache:
+          embedded_cache: { enabled: true, max_size_mb: 50 }
+    server: { log_level: warn }
+    analytics: { reporting_enabled: false }
+  singleBinary:
+    replicas: 1
+    persistence: { enabled: true, size: 2Gi }
+    # With one replica a PodDisruptionBudget would either protect nothing or block every node drain.
+    podDisruptionBudget: { enabled: false }
+    # The request covers the expected log volume (README, "Sizing") and the limit is only a ceiling. The chart derives the
+    # Go soft memory limit from it at 85 %.
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 384Mi }
+  # Nothing but the single binary: no gateway (clients call the Service loki), no canary, no caches, and none of the
+  # targets of the scalable and distributed modes.
+  gateway: { enabled: false }
+  lokiCanary: { enabled: false }
+  test: { enabled: false }
+  chunksCache: { enabled: false }
+  resultsCache: { enabled: false }
+  monitoring: { selfMonitoring: { enabled: false } }
+  sidecar: { rules: { enabled: false } }
+  backend: { replicas: 0 }
+  read: { replicas: 0 }
+  write: { replicas: 0 }
+  ingester: { replicas: 0 }
+  querier: { replicas: 0 }
+  queryFrontend: { replicas: 0 }
+  queryScheduler: { replicas: 0 }
+  distributor: { replicas: 0 }
+  compactor: { replicas: 0 }
+  indexGateway: { replicas: 0 }
+  bloomGateway: { replicas: 0 }
+
+# ---------------------------------------------------------------------------------------------------------------
+# Fluent Bit: one Pod per node (DaemonSet). It tails the container logs of the namespaces prod and monitoring, unpacks
+# each service's JSON line, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
+fluent-bit:
+  fullnameOverride: fluent-bit
+  image:
+    tag: 5.1.3
+    digest: sha256:c5542543523c9678398dd78d927c05e8425ec15b038f226b67b3b019b1a70845
+  testFramework: { enabled: false }
+  flush: 5
+  # 16Mi is requested; 96Mi is the ceiling for a burst of lines.
+  resources:
+    requests: { cpu: 25m, memory: 16Mi }
+    limits: { memory: 96Mi }
+  # Its own metrics (records read, shipped, retried), found through the same three annotations as the services' metrics.
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "2020"
+    prometheus.io/path: /api/v1/metrics/prometheus
+  config:
+    inputs: |
+      [INPUT]
+          Name tail
+          Tag kube.*
+          # The kubelet names the files <pod>_<namespace>_<container>-<id>.log, so there is one pattern per namespace.
+          # Fluent Bit's own log is excluded: otherwise it would ship what it writes about shipping.
+          Path /var/log/containers/*_prod_*.log,/var/log/containers/*_monitoring_*.log
+          Exclude_Path /var/log/containers/*_monitoring_fluent-bit-*.log
+          # AKS runs containerd (CRI lines); lines of Docker's json-file driver parse as well.
+          multiline.parser docker, cri
+          Skip_Long_Lines on
+          Mem_Buf_Limit 5MB
+          # The offsets in this file survive a restart of the Pod, so no line is lost or sent twice.
+          DB /var/log/flb_kube.db
+          DB.sync normal
+          Refresh_Interval 10
+    filters: |
+      [FILTER]
+          Name kubernetes
+          Match kube.*
+          Kube_URL https://kubernetes.default.svc:443
+          # A JSON line becomes record fields (level, msg, tenantId, correlationId, ...); any other line (stack trace,
+          # banner) stays whole in the field "log".
+          Merge_Log on
+          Keep_Log off
+          Labels on
+          Annotations off
+          K8S-Logging.Parser off
+          K8S-Logging.Exclude off
+      [FILTER]
+          # Lifts the Kubernetes metadata to the top level (k8s_pod_name, k8s_labels, ...), where the output can name it.
+          Name nest
+          Operation lift
+          Nested_under kubernetes
+          Add_prefix k8s_
+          Match kube.*
+    outputs: |
+      [OUTPUT]
+          Name loki
+          Host loki
+          Port 3100
+          Match kube.*
+          # Labels with few distinct values only: Loki keeps one stream per label combination, so an id would blow up the
+          # stream count. namespace and app locate a line; tenant is the field tenantId and missing when the line has
+          # none. Everything else, correlationId included, is found by searching the text of the line.
+          Labels job=fluent-bit,namespace=$k8s_namespace_name,app=$k8s_labels['app.kubernetes.io/name'],tenant=$tenantId
+          Line_Format json
+          Remove_Keys k8s_labels,k8s_namespace_name,k8s_pod_id,k8s_docker_id,k8s_container_hash,k8s_container_image,k8s_host
+
+# ---------------------------------------------------------------------------------------------------------------
+# Keys of this chart itself.
+
+# Image of the `helm test` Pod, which checks that the three servers are up. Tag and digest both.
+smokeTest:
+  image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+
+# Whether the namespace limits who may connect. Off here; values-prod.yaml turns it on.
+networkPolicy: { enabled: false }
+
+# Recipients of the alerts, through an e-mail contact point. Until Grafana has an SMTP server (grafana.grafana.ini.smtp.enabled
+# is false) nothing is sent, and an alert only shows as Firing under Alerting > Alert rules (README, "Alerts").
+# Addresses are no secrets. The SMTP user and password are, and come from the Secret observability-env.
+alerting:
+  emailAddresses: ["chance-alerts@example.invalid"]
