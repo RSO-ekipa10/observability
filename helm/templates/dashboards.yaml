@@ -1,16 +1,15 @@
 {{- /*
-  ConfigMap with one key per dashboards/*.json file; the Grafana chart mounts it (grafana.dashboardsConfigMaps) for the file
-  provider "chance" (folder Chance). Files.Get returns the text without rendering it, so Grafana's {{ }} legends and $variables
-  survive.
+  One ConfigMap key per file in dashboards/. Grafana mounts it through grafana.dashboardsConfigMaps, for the file provider
+  "chance" (folder Chance). Files.Get returns the text unrendered, so the {{ }} in legends and the $variables stay intact.
 */ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: chance-dashboards
   labels:
     {{- include "observability.labels" . | nindent 4 }}
+  name: chance-dashboards
 data:
-  {{- range $file, $_ := .Files.Glob "dashboards/*.json" }}
-  {{ base $file }}: |-
-    {{- $.Files.Get $file | nindent 4 }}
+  {{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
   {{- end }}

@@ -1,60 +1,61 @@
-# `helm test` after every deploy: a Pod in the namespace asks each server for its readiness through its Service name.
-# Loki answers "ready" on /ready, Prometheus "Prometheus Server is Ready." on /-/ready, and Grafana a JSON document with
-# "database": "ok" on /api/health (no login needed). Prometheus must also list one healthy target (itself), which proves
-# its configuration loaded. A failure fails the test and the pipeline rolls the release back (ADR-048).
+# Run by `helm test` after each deploy. The Pod asks every server whether it is ready, through the Service name:
+#   Loki        /ready                  answers "ready"
+#   Prometheus  /-/ready                answers "Prometheus Server is Ready."
+#   Grafana     /api/health             a JSON document with "database": "ok", no login needed
+# Prometheus must also report one healthy target (itself), which shows its configuration loaded. A failed probe fails the
+# test, and the pipeline then rolls the release back (ADR-048).
 apiVersion: v1
 kind: Pod
 metadata:
   name: {{ .Release.Name }}-smoke-test
-  labels:
-    {{- include "observability.labels" . | nindent 4 }}
-    app.kubernetes.io/component: smoke-test
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    {{- include "observability.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke-test
 spec:
-  restartPolicy: Never
   automountServiceAccountToken: false
+  restartPolicy: Never
   securityContext:
     runAsNonRoot: true
     runAsUser: 65534
     runAsGroup: 65534
-    seccompProfile:
-      type: RuntimeDefault
+    seccompProfile: { type: RuntimeDefault }
   containers:
     - name: smoke-test
       image: {{ .Values.smokeTest.image }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: ["ALL"] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi }
+        limits: { memory: 32Mi }
       command: ["sh", "-c"]
       args:
         - |-
           set -eu
-          get() { wget -q -T 5 -O - "$1"; }
-          # A server may need a few seconds after the rollout: retry for up to a minute.
-          wait_for() {
-            name="$1"; url="$2"; want="$3"; n=0
-            while :; do
-              if out=$(get "$url" 2>/dev/null) && printf '%s' "$out" | grep -q "$want"; then
-                echo "ok   $name: $url answers '$want'"; return 0
-              fi
-              n=$((n + 1))
-              [ "$n" -lt 12 ] || { echo "FAIL $name: $url did not answer '$want' in 60 s (last answer: $out)"; return 1; }
-              sleep 5
+
+          # probe LABEL URL TEXT: succeeds once the body of URL contains TEXT. A server may need a few seconds after the
+          # rollout, so it tries every 5 s, 12 times.
+          probe() {
+            attempt=1
+            while [ "$attempt" -le 12 ]; do
+              body=$(wget -q -T 5 -O - "$2" 2>/dev/null || true)
+              case "$body" in
+                *"$3"*) echo "ok   $1: $2 answers '$3'"; return 0 ;;
+              esac
+              if [ "$attempt" -lt 12 ]; then sleep 5; fi
+              attempt=$((attempt + 1))
             done
+            echo "FAIL $1: $2 did not answer '$3' after 60 s (last answer: $body)"
+            return 1
           }
-          rc=0
-          wait_for loki http://loki:3100/ready ready || rc=1
-          wait_for prometheus http://prometheus-server:80/-/ready "Ready" || rc=1
-          wait_for grafana http://grafana:80/api/health '"database": "ok"' || rc=1
-          wait_for prometheus-targets http://prometheus-server:80/api/v1/targets '"health":"up"' || rc=1
-          exit "$rc"
-      resources:
-        requests:
-          cpu: 10m
-          memory: 16Mi
-        limits:
-          memory: 32Mi
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: ["ALL"]
+
+          failed=0
+          probe grafana http://grafana:80/api/health '"database": "ok"' || failed=1
+          probe prometheus http://prometheus-server:80/-/ready Ready || failed=1
+          probe prometheus-targets http://prometheus-server:80/api/v1/targets '"health":"up"' || failed=1
+          probe loki http://loki:3100/ready ready || failed=1
+          exit "$failed"

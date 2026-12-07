@@ -9,20 +9,19 @@ The traffic is random: DEMO_RATE requests a second over two tenants and four rou
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
 Standard library only.
 """
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 import random
-import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SERVICE = os.environ.get("DEMO_SERVICE", "demo-service")
 PORT = int(os.environ.get("METRICS_PORT", "9464"))
-RATE = float(os.environ.get("DEMO_RATE", "8"))
+SERVICE = os.environ.get("DEMO_SERVICE", "demo-service")
 ERROR_RATE = float(os.environ.get("DEMO_ERROR_RATE", "0.02"))
+RATE = float(os.environ.get("DEMO_RATE", "8"))
 FAILED_EVERY = float(os.environ.get("DEMO_WITHDRAWAL_FAILED_EVERY", "90"))
 
 BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]  # prom-client's default buckets
