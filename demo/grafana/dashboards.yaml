@@ -1,12 +1,11 @@
-# Dashboard provider as in grafana.dashboardProviders of helm/values.yaml; the dashboards are the files of helm/dashboards/.
+# Same provider as grafana.dashboardProviders in helm/values.yaml; the dashboards are the files in helm/dashboards/.
 apiVersion: 1
 providers:
   - name: chance
-    type: file
-    orgId: 1
     folder: Chance
-    allowUiUpdates: false
-    disableDeletion: true
+    orgId: 1
+    type: file
     updateIntervalSeconds: 60
-    options:
-      path: /var/lib/grafana/dashboards/chance
+    disableDeletion: true
+    allowUiUpdates: false
+    options: { path: /var/lib/grafana/dashboards/chance }
