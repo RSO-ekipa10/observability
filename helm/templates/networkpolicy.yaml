@@ -1,81 +1,45 @@
+{{- /*
+  Ingress rules only; egress stays open because Fluent Bit and Prometheus call the API server and Prometheus scrapes Pods
+  of other namespaces. Nothing from another namespace gets in. The only client besides the stack itself is the smoke-test
+  Pod of this release. kubectl port-forward is not filtered: it enters through the node's container runtime.
+  The objects do nothing unless the cluster runs a policy engine.
+*/ -}}
 {{- if .Values.networkPolicy.enabled }}
-# Ingress only. Fluent Bit and Prometheus call the API server, Prometheus also calls Pods in other namespaces and Grafana
-# calls Loki and Prometheus; nothing from another namespace gets in, and the smoke test Pod of this release is the one
-# other client. A person using kubectl port-forward is not filtered (it enters through the node's container runtime).
-# Needs a policy engine in the cluster, otherwise the objects do nothing.
-#
-# Loki (3100): the Fluent Bit Pods push, Grafana queries.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: loki
-  labels:
-    {{- include "observability.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: loki
-  policyTypes: ["Ingress"]
-  ingress:
-    - from:
-        - podSelector:
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: In
-                values: ["fluent-bit", "grafana"]
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: smoke-test
-      ports:
-        - port: 3100
-          protocol: TCP
+{{- $smokeTest := dict "matchLabels" (dict "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "smoke-test") }}
+{{- $policies := list
+      (dict "name" "loki" "port" 3100
+            "target" (dict "app.kubernetes.io/name" "loki")
+            "clients" (list
+              (dict "matchExpressions" (list (dict "key" "app.kubernetes.io/name" "operator" "In" "values" (list "fluent-bit" "grafana"))))
+              $smokeTest))
+      (dict "name" "prometheus" "port" 9090
+            "target" (dict "app.kubernetes.io/name" "prometheus" "app.kubernetes.io/component" "server")
+            "clients" (list (dict "matchLabels" (dict "app.kubernetes.io/name" "grafana")) $smokeTest))
+      (dict "name" "grafana" "port" 3000
+            "target" (dict "app.kubernetes.io/name" "grafana")
+            "clients" (list $smokeTest)) }}
+{{- range $policy := $policies }}
 ---
-# Prometheus (9090): Grafana queries.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: prometheus
+  name: {{ $policy.name }}
   labels:
-    {{- include "observability.labels" . | nindent 4 }}
+    {{- include "observability.labels" $ | nindent 4 }}
 spec:
+  policyTypes:
+    - Ingress
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: prometheus
-      app.kubernetes.io/component: server
-  policyTypes: ["Ingress"]
+      {{- toYaml $policy.target | nindent 6 }}
   ingress:
-    - from:
+    - ports:
+        - protocol: TCP
+          port: {{ $policy.port }}
+      from:
+        {{- range $policy.clients }}
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: grafana
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: smoke-test
-      ports:
-        - port: 9090
-          protocol: TCP
----
-# Grafana (3000): only the smoke test; people use kubectl port-forward.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: grafana
-  labels:
-    {{- include "observability.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: grafana
-  policyTypes: ["Ingress"]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ .Release.Name }}
-              app.kubernetes.io/component: smoke-test
-      ports:
-        - port: 3000
-          protocol: TCP
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
+{{- end }}
 {{- end }}
