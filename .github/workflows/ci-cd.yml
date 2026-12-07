@@ -1,63 +1,63 @@
-# Calls the shared workflow of the organization (RSO-ekipa10/.github, service-ci-cd.yml, ADR-051); this file only sets
-# when it runs and with which inputs. No code and no image here, only a Helm chart around an official one, so
-# build-image is false: no Node.js steps, no image build or push, no image values for the chart.
-#   pull request   "pipeline / test": workflow lint, Helm 4, chart lint and schema check (dev and prod values), prod
-#                  values free of local addresses; "chart-rules / test": the checks of this stack (chart-ci.yml)
-#   push to main   the same checks, "pipeline" only after "chart-rules" passed; with deploy: false nothing is installed
-#   manual run     only with deploy on: redeploy or roll back to the chart of an earlier commit of main (input "sha")
+# Thin caller of the organization's shared pipeline (RSO-ekipa10/.github, service-ci-cd.yml, ADR-051): this file decides
+# when it runs and what it passes in. The repository holds a Helm chart around official ones and no code of its own, so
+# build-image is false: no Node.js steps, no image build or push, no image values.
+#   pull request   check "pipeline / test" (workflow lint, Helm 4, chart lint and schema check with dev and prod values,
+#                  no local addresses in the prod values) and "chart-rules / test" (this stack's own rules, chart-ci.yml)
+#   push to main   both again; "pipeline" waits for "chart-rules" to pass. deploy is false, so nothing gets installed
+#   manual run     redeploys or rolls back to the chart of an earlier main commit (input "sha"), only with deploy on
 name: ci-cd
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      sha:
-        description: Redeploy or roll back to the chart of this full commit SHA from main (empty = newest commit)
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  # Pull requests: a newer push cancels the older run. Main and manual runs share one group and never cancel a running
-  # one: killing a `helm upgrade` leaves the release stuck.
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && github.ref || 'main' }}
+  # A newer push cancels the older run of the same pull request or branch. Runs on main and manual runs share one group
+  # and are never cancelled, since killing a `helm upgrade` leaves the release stuck.
+  group: ${{ github.workflow }}-${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'main' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-jobs:
-  pipeline:
-    # Job id "pipeline" calling the job "test" gives the check name "pipeline / test", which the branch ruleset requires.
-    needs: chart-rules
-    # Only a push needs chart-rules to have passed; on a pull request this job runs either way (both checks are reported)
-    # and a manual run skips chart-rules.
-    if: ${{ !cancelled() && (github.event_name != 'push' || needs.chart-rules.result == 'success') }}
-    permissions:
-      contents: read
-      id-token: write # Azure login (OIDC) in the deploy job
-    # @main until the shared workflow has a release tag; then pin to the commit SHA of that tag.
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
-    with:
-      service: observability # also the Helm release name, and so the name of the Secret observability-env
-      deploy: false
-      namespace: monitoring # created once by hand; the workflow only checks it exists
-      build-image: false
-      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
-      sha: ${{ inputs.sha }}
-    secrets:
-      # Named secrets only, never "inherit". No Docker Hub token: nothing is pushed.
-      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-      azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      # KEY=value lines that become the Secret observability-env in the namespace monitoring.
-      app-env: ${{ secrets.OBSERVABILITY_ENV }}
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        type: string
+        required: false
+        default: ""
+        description: Full commit SHA on main whose chart to redeploy or roll back to (empty = newest commit)
+  push:
+    branches: [main]
+  pull_request:
 
+jobs:
   chart-rules:
-    # The checks of this stack, in chart-ci.yml; its job id test gives the check "chart-rules / test".
-    # Skipped on a manual run, which only redeploys.
+    # This stack's own checks live in chart-ci.yml; its job id "test" makes the check name "chart-rules / test".
+    # A manual run only redeploys, so it skips them.
     if: github.event_name != 'workflow_dispatch'
     permissions:
       contents: read
     uses: ./.github/workflows/chart-ci.yml
+
+  pipeline:
+    # The job id "pipeline" plus the shared job "test" makes the check "pipeline / test" that the branch ruleset requires.
+    # It waits for chart-rules, but only a push is gated on its result: a pull request runs both either way so both are
+    # reported, and a manual run has no chart-rules result at all.
+    needs: chart-rules
+    if: ${{ !cancelled() && !(github.event_name == 'push' && needs.chart-rules.result != 'success') }}
+    permissions:
+      contents: read
+      id-token: write # OIDC login to Azure in the deploy job
+    # Stays on @main until the shared workflow is tagged; then pin the commit SHA of that tag.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
+    with:
+      service: observability # doubles as the Helm release name, hence the Secret observability-env
+      namespace: monitoring # created by hand once; the workflow only checks that it exists
+      build-image: false
+      deploy: false
+      sha: ${{ inputs.sha }}
+      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+    secrets:
+      # Listed one by one, never "inherit". No Docker Hub token, nothing is pushed.
+      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+      azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # KEY=value lines that become the Secret observability-env in the namespace monitoring.
+      app-env: ${{ secrets.OBSERVABILITY_ENV }}
