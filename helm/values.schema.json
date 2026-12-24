@@ -16,12 +16,6 @@
     "quantity": {
       "type": "string",
       "pattern": "^[0-9]+(Mi|Gi)$"
-    },
-    "claim": {
-      "type": "object",
-      "properties": {
-        "size": { "$ref": "#/definitions/quantity" }
-      }
     }
   },
   "properties": {
@@ -31,7 +25,7 @@
       "additionalProperties": false,
       "required": ["image"],
       "properties": {
-        "image": { "type": "string", "pattern": "@sha256:[0-9a-f]{64}$", "description": "Tag plus digest, so the image cannot change under the tag" }
+        "image": { "type": "string", "pattern": ":[^/@]+@sha256:[0-9a-f]{64}$", "description": "Tag plus digest, so the image cannot change under the tag" }
       }
     },
     "networkPolicy": {

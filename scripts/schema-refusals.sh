@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Guards the values schema: each entry of REFUSALS is a value that would break the stack and must make `helm template`
 # fail with a schema error, while the prod values on their own render fine.
-# Run it from anywhere: bash scripts/schema-refusals.sh. Exit 0 = the baseline rendered and all 15 values were refused.
+# Run it from anywhere: bash scripts/schema-refusals.sh. Exit 0 = the baseline rendered and all 16 values were refused.
 set -u
 
 cd "$(dirname "$0")/.." || exit 2
@@ -28,6 +28,7 @@ Loki with its own tenants|loki.loki.auth_enabled=true
 no admin Secret|grafana.admin.existingSecret=
 a misspelled key of this chart|networkPolcy.enabled=true
 a smoke test image without a digest|smokeTest.image=docker.io/library/busybox:1.37.0
+a smoke test image without a tag|smokeTest.image=docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 an e-mail address that is not one|alerting.emailAddresses[0]=not-an-address
 retention that is not a duration|prometheus.server.retention=forever
 '

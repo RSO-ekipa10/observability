@@ -18,7 +18,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
-| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 15 values), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 16 values), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
@@ -191,7 +191,7 @@ is done after the first deploy and written into this section (what was measured,
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
-against the Kubernetes schemas, the 15 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
+against the Kubernetes schemas, the 16 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
 no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
 The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
