@@ -414,6 +414,166 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Saturation (the tenant and route pickers do not apply)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "JetStream backlog per durable consumer",
+      "description": "Messages of the service's durable consumers, from the broker's exporter: not delivered yet, not acknowledged yet, delivered more than once.",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (stream_name, consumer_name) (nats_consumer_num_pending{consumer_name=~\"$service(-.*)?\"})",
+          "legendFormat": "{{stream_name}} {{consumer_name}} pending"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (stream_name, consumer_name) (nats_consumer_num_ack_pending{consumer_name=~\"$service(-.*)?\"})",
+          "legendFormat": "{{stream_name}} {{consumer_name}} ack pending"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (stream_name, consumer_name) (nats_consumer_num_redelivered{consumer_name=~\"$service(-.*)?\"})",
+          "legendFormat": "{{stream_name}} {{consumer_name}} redelivered"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Event-loop lag, 99th percentile",
+      "description": "A Node.js process that cannot keep up answers everything late.",
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nodejs_eventloop_lag_p99_seconds{service=\"$service\"}",
+          "legendFormat": "{{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Database pool: in use and waiting",
+      "description": "Connections handed out, and requests waiting for one. Waiting above zero means the pool is the limit.",
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pod) (db_pool_connections{service=\"$service\", state=\"total\"}) - sum by (pod) (db_pool_connections{service=\"$service\", state=\"idle\"})",
+          "legendFormat": "{{pod}} in use"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (pod) (db_pool_waiting_clients{service=\"$service\"})",
+          "legendFormat": "{{pod}} waiting"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "GraphQL errors per second by code",
+      "description": "Empty for a service without a GraphQL endpoint.",
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (code) (rate(graphql_errors_total{service=\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{code}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      }
     }
   ]
 }

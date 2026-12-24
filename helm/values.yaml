@@ -22,17 +22,25 @@ grafana:
   # ClusterIP without an Ingress: people open Grafana with kubectl port-forward (README, "Open Grafana").
   service: { type: ClusterIP, port: 80 }
   # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the pipeline
-  # fills from the organization secret OBSERVABILITY_ENV. No password in a values file; the schema refuses one.
-  admin:
-    existingSecret: observability-env
-    userKey: admin-user
-    passwordKey: admin-password
+  # fills from the organization secret OBSERVABILITY_ENV. It is mounted as files that Grafana reads at start
+  # ($__file{}), so the password is in no environment variable. __FILE variables do not work with the distroless image.
+  # No password in a values file; the schema refuses one.
+  extraSecretMounts:
+    - name: admin-login
+      secretName: observability-env
+      mountPath: /etc/secrets/admin
+      defaultMode: 0400
+      readOnly: true
+  env:
+    GF_SECURITY_ADMIN_USER: $__file{/etc/secrets/admin/admin-user}
+    GF_SECURITY_ADMIN_PASSWORD: $__file{/etc/secrets/admin/admin-password}
   # Measured in the demo: 371 MiB with the plugin preinstall off (419 to 440 MiB with it). The request sits below that,
   # the limit leaves the margin, and the real figure is to be read off the cluster (README, "Sizing").
   resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { memory: 512Mi }
-  # SMTP credentials for the e-mail contact point, taken from the same Secret if it has the keys.
+  # SMTP credentials for the e-mail contact point, taken from the same Secret if it has the keys. Not as $__file{}:
+  # both keys are optional, and a missing file would stop Grafana at start.
   envValueFrom:
     GF_SMTP_USER:
       secretKeyRef: { name: observability-env, key: smtp-user, optional: true }

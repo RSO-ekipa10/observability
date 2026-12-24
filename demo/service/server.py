@@ -7,6 +7,8 @@ route and status_code, the counter also with tenant.
 
 The traffic is random: DEMO_RATE requests a second over two tenants and four routes, DEMO_ERROR_RATE of them answered
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
+For the saturation row it also serves the event-loop lag, the database pool gauges, GraphQL errors by code and the
+broker's series, with made-up values.
 Standard library only.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,6 +39,7 @@ ROUTES = [
 lock = threading.Lock()
 requests = {}  # (method, route, status_code, tenant) -> count
 durations = {}  # (method, route, status_code) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
+graphql_errors = {"bad_user_input": 0, "internal_error": 0}  # code -> count; both exist from the start
 
 
 def log(level, msg, tenant=None, correlation_id=None, **fields):
@@ -74,7 +77,36 @@ def render_metrics():
             out.append('http_request_duration_seconds_bucket{%s,le="+Inf"} %d' % (lab, s["n"]))
             out.append("http_request_duration_seconds_sum{%s} %.6f" % (lab, s["sum"]))
             out.append("http_request_duration_seconds_count{%s} %d" % (lab, s["n"]))
+        out.append("# TYPE graphql_errors_total counter")
+        out += ['graphql_errors_total{code="%s"} %d' % item for item in sorted(graphql_errors.items())]
+    out += saturation_metrics()
     return ("\n".join(out) + "\n").encode()
+
+
+def saturation_metrics():
+    busy = random.randint(1, 8)
+    durable = 'stream_name="DEMO",consumer_name="%s"' % SERVICE
+    return [
+        "# TYPE nodejs_eventloop_lag_p99_seconds gauge",
+        "nodejs_eventloop_lag_p99_seconds %.4f" % random.uniform(0.01, 0.03),
+        "# TYPE db_pool_connections gauge",
+        'db_pool_connections{state="total"} 10',
+        'db_pool_connections{state="idle"} %d' % (10 - busy),
+        "# TYPE db_pool_waiting_clients gauge",
+        "db_pool_waiting_clients %d" % (busy == 8),
+        "# TYPE nats_server_total_streams gauge",  # missing, the broker counts as down
+        "nats_server_total_streams 1",
+        "# TYPE nats_server_max_storage gauge",
+        "nats_server_max_storage 1073741824",
+        "# TYPE nats_stream_total_bytes gauge",
+        'nats_stream_total_bytes{stream_name="DEMO"} 1048576',
+        "# TYPE nats_consumer_num_pending gauge",
+        "nats_consumer_num_pending{%s} %d" % (durable, random.randint(0, 5)),
+        "# TYPE nats_consumer_num_ack_pending gauge",
+        "nats_consumer_num_ack_pending{%s} %d" % (durable, random.randint(0, 3)),
+        "# TYPE nats_consumer_num_redelivered gauge",
+        "nats_consumer_num_redelivered{%s} 0" % durable,
+    ]
 
 
 def labels(key):
@@ -113,6 +145,10 @@ def request_loop():
         else:
             status = 404 if random.random() < 0.01 else 200
         observe(method, route, str(status), tenant, seconds)
+        if status != 200:
+            with lock:
+                # internal errors only in a run that is meant to fail, so the default run stays quiet
+                graphql_errors["internal_error" if status == 500 and ERROR_RATE >= 0.1 else "bad_user_input"] += 1
 
         detail = {"method": method, "route": route, "statusCode": status, "responseTime": round(seconds * 1000)}
         if status >= 500:

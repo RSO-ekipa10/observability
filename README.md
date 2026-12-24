@@ -15,10 +15,10 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
-| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The eight alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
-| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 16 values), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 17 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
@@ -78,7 +78,8 @@ kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localh
 ```
 
 Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
-`observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
+`observability-env`, never prints it, and no file here holds it). Grafana reads it from that Secret, mounted as a file, when it
+starts, so after a change of the Secret restart it (`kubectl rollout restart deployment/grafana -n monitoring`). To read it back: `kubectl get secret observability-env -n monitoring
 -o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
 folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route; durations cover all tenants) and
 `Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus and Loki can also be reached the same way
@@ -94,6 +95,15 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit.
 | Metrics | `GET /metrics` on **`METRICS_PORT` 9464**: prom-client 15 defaults plus `http_requests_total` (counter) and `http_request_duration_seconds` (histogram), labels `{method, route, status_code}`; the counter also has `tenant` |
 | Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
 | Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics` |
+
+The row **Saturation** of `RED of one service` reads these as well. A panel stays empty while nothing serves its series.
+
+| Series | Served by | Panel |
+|---|---|---|
+| `nats_consumer_num_pending`, `_num_ack_pending`, `_num_redelivered` | the exporter in the broker's Pod; a durable consumer's name starts with its service's name, which the panel filters by | JetStream backlog per durable consumer |
+| `nodejs_eventloop_lag_p99_seconds` | prom-client's default metrics | Event-loop lag, 99th percentile |
+| `db_pool_connections{state="total"\|"idle"}`, `db_pool_waiting_clients` | the services' shared metrics module, in the services that have a database | Database pool: in use and waiting |
+| `graphql_errors_total{code}` | a GraphQL service; no service serves it yet | GraphQL errors per second by code |
 
 What the stack does with them:
 
@@ -120,7 +130,7 @@ What the stack does with them:
 
 ## Alerts
 
-Grafana's unified alerting evaluates two provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
+Grafana's unified alerting evaluates eight provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
 
 | Rule | Query | Fires when |
 |---|---|---|
@@ -135,6 +145,20 @@ dependency. The rule watches `{namespace="prod"}` only: Grafana's own lines are 
 its label `service: payments` names the owner of the event, not the service that logged the line. The matching lines are also the last
 panel of the dashboard `Chance / Logs`, without waiting for the rule.
 
+Six more rules watch the broker, GraphQL and the creation of tenants (all Prometheus):
+
+| Rule | Fires when | What it means, and what to look at first |
+|---|---|---|
+| **The broker is down** | the exporter's `nats_server_total_streams` is missing or its scrape fails (`up` is 0) for 2 minutes | events wait in the services' outboxes: the broker's Pod, then its log lines. It also fires while no broker is deployed |
+| **JetStream storage is filling up** | the streams hold more than 80 % of the storage limit for 5 minutes | at the limit every publish is refused: which stream is large, and its `max_age` |
+| **A consumer backlog keeps growing** | a durable consumer has more than 10 messages pending and the number rises (`deriv` over 10 minutes), for 10 minutes | a handler is too slow or keeps failing: redelivered messages, then that service's log lines |
+| **GraphQL answers internal errors** | `graphql_errors_total{code="internal_error"}` grew in the last 5 minutes | a bug or a failing dependency: the correlation id in `Chance / Logs`. Quiet while no service serves the series |
+| **Many tenants are being created** | more than 10 in an hour | for the platform admin: who creates them (log lines of tenants); creation can be paused |
+| **Many tenant creations are refused** | more than 20 refusals in an hour | the label `reason` of `tenant_creation_refused_total`: a script trying, or a limit set too low |
+
+The queries are tried with `promtool` on made-up series on every pull request ([`scripts/alert-rules.py`](scripts/alert-rules.py),
+cases in [`scripts/alert-rules.test.yaml`](scripts/alert-rules.test.yaml)).
+
 **Contact point.** One e-mail contact point `chance-alerts` with the addresses of `alerting.emailAddresses` (a placeholder, not a secret)
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
@@ -147,14 +171,14 @@ in any values file.
 
 ```bash
 docker compose up -d                      # Grafana http://localhost:3000 (no login, this machine only), Prometheus :9090, Loki :3100
-DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error alert fires after about 5 minutes
+DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error and GraphQL alerts fire within minutes
 docker compose down -v                    # stops everything and deletes the stored logs and metrics
 ```
 
 The four images are the pins of the chart (tag and digest) with the chart's memory limits. The demo service
 ([`demo/service/server.py`](demo/service/server.py), Python standard library, nothing to build) stands in for a Chance service: it
 writes JSON lines with `tenantId` and `correlationId`, serves `/metrics` with the two agreed metric names, has two tenants and four
-routes, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so both alerts can be seen firing.
+routes, made-up values for the saturation row, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so the alerts for errors and withdrawals can be seen firing.
 Its stdout reaches Fluent Bit through Docker's `fluentd` logging driver (the cluster tails files instead; the labels are built the
 same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and alert rules of the chart (`helm/dashboards`,
 `helm/alerting`), so what the demo shows is what the cluster gets.
@@ -193,7 +217,7 @@ is done after the first deploy and written into this section (what was measured,
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
-against the Kubernetes schemas, the 16 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
+against the Kubernetes schemas, the 17 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
 no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
 The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
