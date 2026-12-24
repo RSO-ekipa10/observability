@@ -307,6 +307,93 @@ groups:
               conditions:
                 - evaluator: {type: gt, params: [20]}
 
+      # The request objective (README, "Request objective"): 99 % of the requests through the gateway are answered within
+      # 1 s without a 5xx. Burn rate 1 means exactly 1 % of them are not. The long window says enough budget is gone, the
+      # short one that it still is going, and under 100 requests in the long window nothing fires.
+      - uid: chance-budget-burn-fast
+        title: The error budget is burning fast
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: gateway
+        annotations:
+          summary: 'Requests through the gateway fail or take over a second: the error budget burns at {{ printf "%.1f" $values.B.Value }} times the allowed rate'
+          description: '14.4 times over the last hour and the last 5 minutes: 2 % of a 30-day budget in an hour. Open Chance / RED overview: the edge row by status code, then errors and duration by service.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 3600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: (1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0", code!~"5.."}[1h])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0"}[1h]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[1h]))) / 0.01 and (1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0", code!~"5.."}[5m])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0"}[5m]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[5m]))) / 0.01 > 14.4 and sum(increase(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[1h])) >= 100
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [14.4]}
+
+      - uid: chance-budget-burn-slow
+        title: The error budget is burning
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: gateway
+        annotations:
+          summary: 'Requests through the gateway fail or take over a second: the error budget burns at {{ printf "%.1f" $values.B.Value }} times the allowed rate'
+          description: '6 times over the last 6 hours and the last 30 minutes: 5 % of a 30-day budget in 6 hours. Open Chance / RED overview: the edge row by status code, then errors and duration by service.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 21600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: (1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0", code!~"5.."}[6h])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0"}[6h]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[6h]))) / 0.01 and (1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0", code!~"5.."}[30m])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~"web|websecure", le="1.0"}[30m]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[30m]))) / 0.01 > 6 and sum(increase(traefik_entrypoint_request_duration_seconds_count{entrypoint=~"web|websecure"}[6h])) >= 100
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [6]}
+
   # REQ-19, logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
   # in namespace prod that names the event fires the rule, so a service has to log the event's name or type at a level that
   # is not filtered out (README, "Alerts"). Only prod is watched; Grafana logs to monitoring, so the rule cannot fire on

@@ -104,3 +104,128 @@ tests:
         alertname: chance-tenant-creation-refusals
         exp_alerts:
           - exp_labels: {severity: warning, service: tenants}
+
+  # The request objective. Counters grow by requests a minute; le="1.0" is how Prometheus stores Traefik's le="1".
+
+  - name: no traffic
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "500x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "500x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="503"}', values: "40x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="503",le="1.0"}', values: "40x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 7h, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: nearly every request good
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+995x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+995x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="503"}', values: "0+5x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="503",le="1.0"}', values: "0+5x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 7h, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: client errors are not failures
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+50x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+50x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="404"}', values: "0+50x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="404",le="1.0"}', values: "0+50x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 7h, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: every request fails
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="502"}', values: "0+10x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="502",le="1.0"}', values: "0+10x420"}
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: chance-budget-burn-fast
+        exp_alerts:
+          - exp_labels: {severity: critical, service: gateway}
+      - eval_time: 7h
+        alertname: chance-budget-burn-slow
+        exp_alerts:
+          - exp_labels: {severity: warning, service: gateway}
+
+  - name: every request is slow
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+10x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0x420"}
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: chance-budget-burn-fast
+        exp_alerts:
+          - exp_labels: {severity: critical, service: gateway}
+      - eval_time: 7h
+        alertname: chance-budget-burn-slow
+        exp_alerts:
+          - exp_labels: {severity: warning, service: gateway}
+
+  - name: a tenth of the requests fail
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+90x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+90x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="500"}', values: "0+10x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="500",le="1.0"}', values: "0+10x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - eval_time: 7h
+        alertname: chance-budget-burn-slow
+        exp_alerts:
+          - exp_labels: {severity: warning, service: gateway}
+
+  - name: a handful of failures on an idle platform
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="500"}', values: "0x60 1x10 2x10 3x10"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="500",le="1.0"}', values: "0x60 1x10 2x10 3x10"}
+    alert_rule_test:
+      - {eval_time: 90m, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 90m, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: over since forty minutes
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+10x300 3010+10x80"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+0x300 10+10x80"}
+    alert_rule_test:
+      - {eval_time: 340m, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 340m, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: no bucket at 1 s
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+10x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 7h, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: only the other entry points fail
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+10x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+10x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="traefik",code="500"}', values: "0+90x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="traefik",code="500",le="1.0"}', values: "0+90x420"}
+    alert_rule_test:
+      - {eval_time: 7h, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 7h, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  - name: failures eased off to 2 %
+    interval: 1m
+    input_series:
+      - {series: 'traefik_entrypoint_request_duration_seconds_count{entrypoint="websecure",code="200"}', values: "0+100x420"}
+      - {series: 'traefik_entrypoint_request_duration_seconds_bucket{entrypoint="websecure",code="200",le="1.0"}', values: "0+0x300 98+98x80"}
+    alert_rule_test:
+      - {eval_time: 340m, alertname: chance-budget-burn-fast, exp_alerts: []}
+      - {eval_time: 340m, alertname: chance-budget-burn-slow, exp_alerts: []}
