@@ -4,7 +4,7 @@
 # Every rule is the same three-step chain: A runs the query, B reduces it to one number, C compares it with the threshold.
 apiVersion: 1
 groups:
-  # REQ-20, metrics: the share of requests answered with 5xx per service over 5 minutes. The `and` clause drops services
+  # Metrics: the share of requests answered with 5xx per service over 5 minutes. The `and` clause drops services
   # below 0.05 requests a second (one request in 20 s), so one failure on an idle service stays quiet.
   - orgId: 1
     name: chance-metrics
@@ -394,7 +394,7 @@ groups:
               conditions:
                 - evaluator: {type: gt, params: [6]}
 
-  # REQ-19, logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
+  # Logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
   # in namespace prod that names the event fires the rule, so a service has to log the event's name or type at a level that
   # is not filtered out (README, "Alerts"). Only prod is watched; Grafana logs to monitoring, so the rule cannot fire on
   # its own output.

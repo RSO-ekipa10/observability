@@ -1,6 +1,6 @@
 # observability
 
-The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
+The logging and metrics stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
 of the services and of the gateway to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
 **Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
 charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo and the checks that keep them
@@ -134,8 +134,8 @@ Grafana's unified alerting evaluates ten provisioned rules every minute ([`helm/
 
 | Rule | Query | Fires when |
 |---|---|---|
-| **WithdrawalFailed in the logs** (REQ-19) | Loki: `sum(count_over_time({namespace="prod"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
-| **A service answers with errors** (REQ-20) | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
+| **WithdrawalFailed in the logs** | Loki: `sum(count_over_time({namespace="prod"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
+| **A service answers with errors** | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
 
 `WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. The first rule fires on any
 line of the namespace `prod` that names it, so it depends on a service logging the event's name or type at a level that is not
@@ -215,9 +215,9 @@ The `service` field of its log lines becomes the label `app`.
 **Try the cluster's Fluent Bit labels against a Loki.** `scripts/cluster-chain-check.py` turns the rendered Fluent Bit ConfigMap into a configuration
 without Kubernetes: `helm template observability helm -f helm/values-dev.yaml --show-only charts/fluent-bit/templates/configmap.yaml | python3 scripts/cluster-chain-check.py [loki-host] > fluent-bit.conf`.
 
-## REQ-20: one documented optimization based on the metrics
+## One documented optimization based on the metrics
 
-The requirement asks that the collected metrics are used to make something faster, and that this is shown. It needs real traffic, so it
+The collected metrics are used to make something faster, and the gain is shown. This needs real traffic, so it
 is done after the first deploy and written into this section (what was measured, what changed, the measurement after). The method:
 
 1. **Generate load.** A k6 (or `hey`) script against the gateway at a fixed rate (for example 20 requests a second for 10 minutes, two

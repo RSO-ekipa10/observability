@@ -1,7 +1,7 @@
 {
   "uid": "chance-logs",
   "title": "Chance / Logs",
-  "description": "The logs of all services (REQ-19). Filter by namespace, service and tenant (labels), then type a correlation id to follow one business transaction across the services. The correlation id is searched in the line, not indexed.",
+  "description": "The logs of all services. Filter by namespace, service and tenant (labels), then type a correlation id to follow one business transaction across the services. The correlation id is searched in the line, not indexed.",
   "tags": [
     "chance",
     "logs"
