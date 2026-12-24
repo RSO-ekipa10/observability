@@ -1,4 +1,4 @@
-# The checks only this stack needs, run beside the shared pipeline that ci-cd.yml calls. They cover: the workflows, the four
+# The checks only this stack needs, run beside the shared pipeline that ci-cd.yml calls. They cover: the workflows, the five
 # charts (exact versions, vendored), strict lint, the renders against the Kubernetes schemas of the cluster, the refusals of
 # the values schema, the masking of the gateway's log, the alert queries, the provisioning
 # files and the rules of the stack. Nothing here deploys.
@@ -70,7 +70,7 @@ jobs:
           listing=$(helm dependency list helm)
           echo "$listing"
           vendored=$(grep -c -E '[[:space:]]ok[[:space:]]*$' <<< "$listing" || true)
-          [[ "$vendored" == 4 ]] || { echo "::error::the four charts are not all vendored in helm/charts/ or do not match Chart.yaml"; exit 1; }
+          [[ "$vendored" == 5 ]] || { echo "::error::the five charts are not all vendored in helm/charts/ or do not match Chart.yaml"; exit 1; }
 
           # the version a file lists for a dependency: the first version: after its "- name:" line
           version_in() {
@@ -79,7 +79,7 @@ jobs:
               found && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }
             ' "$1"
           }
-          for dep in fluent-bit loki prometheus grafana; do
+          for dep in fluent-bit loki prometheus grafana tempo; do
             want=$(version_in helm/Chart.yaml "$dep")
             have=$(version_in helm/Chart.lock "$dep")
             if [[ -z "$want" || "$want" != "$have" ]]; then
@@ -154,21 +154,21 @@ jobs:
               die "Grafana takes its admin login into the environment"
             fi
           }
-          four_components() {
-            # Fluent Bit (DaemonSet), Loki (StatefulSet), Prometheus and Grafana, and nothing else
+          five_components() {
+            # Fluent Bit (DaemonSet), Loki and Tempo (StatefulSets), Prometheus and Grafana, and nothing else
             present '^kind: DaemonSet$' "no DaemonSet rendered"
-            present '^kind: StatefulSet$' "no StatefulSet rendered"
-            count_is '^kind: (Deployment|StatefulSet|DaemonSet)$' 4 "expected exactly four workloads (Fluent Bit, Loki, Prometheus, Grafana)"
+            count_is '^kind: StatefulSet$' 2 "expected two StatefulSets (Loki, Tempo)"
+            count_is '^kind: (Deployment|StatefulSet|DaemonSet)$' 5 "expected exactly five workloads (Fluent Bit, Loki, Tempo, Prometheus, Grafana)"
             if grep -n -i -E 'image: .*(alertmanager|pushgateway|node-exporter|kube-state-metrics|memcached)' "$manifest"; then die "an extra component is rendered"; fi
           }
           data_on_claims() {
-            present 'volumeClaimTemplates:' "Loki has no PersistentVolumeClaim"
+            count_is '^  volumeClaimTemplates:' 2 "Loki or Tempo has no PersistentVolumeClaim"
             present '^kind: PersistentVolumeClaim$' "Prometheus has no PersistentVolumeClaim"
           }
           names_in_use() {
             # the Service names the datasources and the smoke test address
             local name
-            for name in loki prometheus-server grafana; do
+            for name in loki tempo prometheus-server grafana; do
               present "^  name: \"?$name\"?\$" "no object called $name"
             done
           }
@@ -186,7 +186,7 @@ jobs:
             manifest="$RUNNER_TEMP/render/$variant.yaml"
             not_exposed
             credentials_from_pipeline
-            four_components
+            five_components
             data_on_claims
             names_in_use
             provisioning_present
@@ -194,4 +194,4 @@ jobs:
 
           # only prod turns the NetworkPolicies on
           variant=prod manifest="$RUNNER_TEMP/render/prod.yaml"
-          count_is '^kind: NetworkPolicy$' 3 "expected three NetworkPolicies"
+          count_is '^kind: NetworkPolicy$' 5 "expected five NetworkPolicies"

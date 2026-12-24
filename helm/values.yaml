@@ -1,13 +1,13 @@
 # Defaults of the chart, which are also the prod sizes for one small node (README, "Sizing"); values-dev.yaml and
 # values-prod.yaml change a few of them. Nothing here is an image of our own, so the pipeline passes no image values.
 #
-# The blocks grafana, prometheus, loki and fluent-bit are the values of those official charts (`helm show values` on the
+# The blocks grafana, prometheus, loki, tempo and fluent-bit are the values of those official charts (`helm show values` on the
 # archive in charts/ lists them all). Only what differs from the chart's default is set, and the reason stands next to
 # it. The blocks smokeTest, networkPolicy and alerting at the end belong to this chart. All of it runs in the namespace
 # monitoring.
 
 # ---------------------------------------------------------------------------------------------------------------
-# Grafana: the UI over Loki and Prometheus. Datasources, dashboards and alert rules are provisioned from files, so a
+# Grafana: the UI over Loki, Prometheus and Tempo. Datasources, dashboards and alert rules are provisioned from files, so a
 # restarted Pod or a fresh cluster needs no clicking, and no disk is involved.
 grafana:
   fullnameOverride: grafana
@@ -82,11 +82,33 @@ grafana:
           access: proxy
           url: http://loki:3100
           editable: false
-          jsonData: { maxLines: 1000 }
+          jsonData:
+            maxLines: 1000
+            # The field trace_id of a log line becomes a link to the trace. $$ is a $ that Grafana leaves alone at start.
+            derivedFields:
+              - name: Trace
+                matcherRegex: '"trace_id":"([0-9a-f]{32})"'
+                url: $${__value.raw}
+                datasourceUid: tempo
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          access: proxy
+          url: http://tempo:3200
+          editable: false
+          jsonData:
+            # From a span to the log lines of its trace, a little around its time.
+            tracesToLogsV2:
+              datasourceUid: loki
+              spanStartTimeShift: -5m
+              spanEndTimeShift: 5m
+              customQuery: true
+              query: '{namespace="prod"} |= "$${__trace.traceId}"'
       # A datasource of the same name made in the UI is deleted first, so this file stays the only source.
       deleteDatasources:
         - { name: Prometheus, orgId: 1 }
         - { name: Loki, orgId: 1 }
+        - { name: Tempo, orgId: 1 }
   # The dashboards are the files in helm/dashboards/; templates/dashboards.yaml puts them into the ConfigMap
   # chance-dashboards, which dashboardsConfigMaps hands to the provider below.
   dashboardsConfigMaps: { chance: chance-dashboards }
@@ -261,6 +283,74 @@ loki:
   bloomGateway: { replicas: 0 }
 
 # ---------------------------------------------------------------------------------------------------------------
+# Tempo: the services' traces (ADR-072), a single binary like Loki, on one small claim, kept as long as the logs. The
+# services send OTLP over HTTP to http://tempo:4318 (from another namespace http://tempo.monitoring:4318).
+tempo:
+  fullnameOverride: tempo
+  tempo:
+    # This chart has no key for the digest; it cuts the part from the @ off the version label.
+    tag: 3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731
+    # Three days, like the logs; `config` below reads it.
+    retention: 72h
+    # Read by the chart's Service template only, the process listens on what `config` says. Without their endpoints the
+    # Jaeger and gRPC ports leave the Service; Zipkin's and two old OTLP ports are fixed in the chart, nothing answers there.
+    receivers:
+      jaeger:
+        protocols:
+          grpc: { endpoint: "" }
+          thrift_binary: { endpoint: "" }
+          thrift_compact: { endpoint: "" }
+          thrift_http: { endpoint: "" }
+      otlp:
+        protocols:
+          grpc: { endpoint: "" }
+    # Estimates from a run outside a container, to be measured on the cluster (README, "Sizing"). The Go soft limit is
+    # 85 % of the limit, like Loki's.
+    resources:
+      requests: { cpu: 50m, memory: 192Mi }
+      limits: { memory: 512Mi }
+    extraEnv:
+      - { name: GOMEMLIMIT, value: 435MiB }
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: { drop: ["ALL"] }
+  # The whole configuration instead of the chart's template, which cannot leave out the Jaeger receivers.
+  config: |
+    usage_report: { reporting_enabled: false }
+    server:
+      http_listen_port: 3200
+      log_level: warn
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            http: { endpoint: 0.0.0.0:4318 }
+    # The scheduler plans the deletion and the worker does it, each with its own copy of the period.
+    backend_scheduler:
+      provider:
+        compaction:
+          compaction: { block_retention: {{ .Values.tempo.retention }} }
+    backend_worker:
+      compaction: { block_retention: {{ .Values.tempo.retention }} }
+    storage:
+      trace:
+        backend: local
+        local: { path: /var/tempo/traces }
+        wal: { path: /var/tempo/wal }
+    # Ceilings for the small node, the same as for Loki: 4 MB of spans a second, 8 MB at once.
+    overrides:
+      defaults:
+        ingestion:
+          rate_limit_bytes: 4000000
+          burst_size_bytes: 8000000
+  persistence: { enabled: true, size: 2Gi }
+  # Tempo never calls the Kubernetes API.
+  serviceAccount: { automountServiceAccountToken: false }
+  securityContext:
+    seccompProfile: { type: RuntimeDefault }
+
+# ---------------------------------------------------------------------------------------------------------------
 # Fluent Bit: one Pod per node (DaemonSet). It tails the container logs of the namespaces prod, gateway and monitoring,
 # unpacks each JSON line, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
 fluent-bit:
@@ -407,7 +497,7 @@ fluent-bit:
 # ---------------------------------------------------------------------------------------------------------------
 # Keys of this chart itself.
 
-# Image of the `helm test` Pod, which checks that the three servers are up. Tag and digest both.
+# Image of the `helm test` Pod, which checks that the four servers are up. Tag and digest both.
 smokeTest:
   image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Guards the values schema: each entry of REFUSALS is a value that would break the stack and must make `helm template`
 # fail with a schema error, while the prod values on their own render fine.
-# Run it from anywhere: bash scripts/schema-refusals.sh. Exit 0 = the baseline rendered and all 17 values were refused.
+# Run it from anywhere: bash scripts/schema-refusals.sh. Exit 0 = the baseline rendered and all 24 values were refused.
 set -u
 
 cd "$(dirname "$0")/.." || exit 2
@@ -32,6 +32,13 @@ a smoke test image without a digest|smokeTest.image=docker.io/library/busybox:1.
 a smoke test image without a tag|smokeTest.image=docker.io/library/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 an e-mail address that is not one|alerting.emailAddresses[0]=not-an-address
 retention that is not a duration|prometheus.server.retention=forever
+Tempo as a LoadBalancer|tempo.service.type=LoadBalancer
+Tempo with a public route|tempo.route.main.enabled=true
+Tempo without its claim|tempo.persistence.enabled=false
+Tempo service renamed|tempo.fullnameOverride=traces
+Tempo image without a digest|tempo.tempo.tag=3.1.2
+Tempo without a configuration that switches the usage statistics off|tempo.config=server: {}
+traces kept for ever|tempo.tempo.retention=0h
 '
 
 if ! render; then

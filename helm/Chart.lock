@@ -11,5 +11,8 @@ dependencies:
 - name: grafana
   repository: https://grafana-community.github.io/helm-charts
   version: 14.4.1
-digest: sha256:2106d2817cf75b964eefd433a12c7b02c43896a3aab09e1713ec7f02e6575954
-generated: "2026-12-04T10:53:37.3894636+01:00"
+- name: tempo
+  repository: https://grafana-community.github.io/helm-charts
+  version: 3.2.2
+digest: sha256:ebe014f071efa7d530912bb21229ffc242fdddcc7bdf0e4e0c33e841aa7222af
+generated: "2026-12-24T18:22:07.9317842+01:00"

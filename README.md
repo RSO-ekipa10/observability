@@ -1,24 +1,24 @@
 # observability
 
-The logging and metrics stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
-of the services and of the gateway to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
-**Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
-charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo and the checks that keep them
+The logs, metrics and traces of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
+of the services and of the gateway to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`,
+**Tempo** stores the traces the services send, and **Grafana** shows all three (ADR-035, ADR-036, ADR-072). There is no code here: the
+repository is a Helm chart that wraps five official charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo and the checks that keep them
 honest, and runs the organization's shared pipeline.
 
 ## What this repository holds
 
 | Path | What |
 |---|---|
-| [`helm/Chart.yaml`](helm/Chart.yaml), [`helm/Chart.lock`](helm/Chart.lock) | The chart `observability` and its four dependencies, each one exact version (below) |
-| [`helm/charts/`](helm/charts/) | The four packaged official charts, committed, so the pipeline needs no network for them |
+| [`helm/Chart.yaml`](helm/Chart.yaml), [`helm/Chart.lock`](helm/Chart.lock) | The chart `observability` and its five dependencies, each one exact version (below) |
+| [`helm/charts/`](helm/charts/) | The five packaged official charts, committed, so the pipeline needs no network for them |
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The ten alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
-| [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
+| [`helm/templates/`](helm/templates/) | The two ConfigMaps, the five NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
-| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 17 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
@@ -27,9 +27,10 @@ honest, and runs the organization's shared pipeline.
 | Loki | `loki` 21.2.1 (`grafana-community.github.io/helm-charts`) | 3.7.9 | `docker.io/grafana/loki` |
 | Prometheus | `prometheus` 29.47.1 (`prometheus-community.github.io/helm-charts`) | 3.16.0 | `quay.io/prometheus/prometheus` (and the config reloader 0.95.2) |
 | Grafana | `grafana` 14.4.1 (`grafana-community.github.io/helm-charts`) | 13.3.1 | `docker.io/grafana/grafana:13.3.1-distroless` |
+| Tempo | `tempo` 3.2.2 (`grafana-community.github.io/helm-charts`) | 3.1.2 | `docker.io/grafana/tempo` |
 
 Why these repositories: the `loki` chart of `grafana/helm-charts` is now the Grafana Enterprise Logs chart, and its `grafana`
-chart is marked deprecated; the Grafana Loki and Grafana charts continue in `grafana-community/helm-charts`. All four are the
+and `tempo` charts are marked deprecated; all three continue in `grafana-community/helm-charts`. All five are the
 newest stable versions of the day they were chosen (if a fresh patch proves bad, pin the one before, see "Update a chart").
 Everything runs in the namespace `monitoring`.
 
@@ -52,12 +53,13 @@ is an estimate.
 | Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
 | Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are estimated for the services; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
 | Grafana | 50m | 256 Mi | 512 Mi | none | 371 MiB in use in the demo with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, which takes it to 419 to 440 MiB); more than the request, 140 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
-| **Sum** | 180m | **512 Mi** | 1 408 Mi | 4 GiB | |
+| Tempo | 50m | 192 Mi | 512 Mi | 2 GiB claim | **Estimate.** Version 3.1.2 run outside a container: 156 to 341 MiB in use with 16 spans a second, right after a load of about 800 spans a second; the Go soft limit is 85 % of the limit |
+| **Sum** | 230m | **704 Mi** | 1 920 Mi | 6 GiB | |
 
-Total requests with what is already there: 1 680 + 512 + 512 = **2 704 Mi of about 5.3 GiB** (about 50 %), so the stack fits on one
+Total requests with what is already there: 1 680 + 512 + 704 = **2 896 Mi of about 5.3 GiB** (about 53 %), so the stack fits on one
 node with room for the services' growth. The limits add up to more than that on purpose: a limit is a ceiling that costs nothing
 until used, and all of them are never reached together. The ADR estimates (Loki 256-600 Mi, Prometheus 256-512 Mi) were
-estimates too. The "in use" figures are `docker stats` of the local demo ([Run locally](#run-locally)) with the same memory limits, about
+estimates too. The "in use" figures (except Tempo's) are `docker stats` of the local demo ([Run locally](#run-locally)) with the same memory limits, about
 five minutes after the start, 8 requests and 4 log lines a second; CPU was under 5 % of a core for each. The real use of every
 component is measured on the cluster (ADR-039), and a request here moves if it is far off.
 
@@ -68,6 +70,12 @@ about 48 MB; Loki compresses chunks several times over. Three days of the genero
 well under 1 GiB of chunks, so the 2 GiB claim has more than twice the room it needs and is as small as it usefully gets (Azure bills
 a disk by size tier, so read the claim in the cost view, not from this number). Retention is `limits_config.retention_period: 72h`,
 enforced by Loki's compactor.
+
+**Trace volume** (estimated too): the demo's small spans took about 75 bytes each on disk. With 300 bytes for a real span and 10 spans a
+request, the same load test writes 1.2 million spans, about 360 MB, so three of them in three days fit the 2 GiB claim about twice.
+Tempo has no limit by size, only the retention (`tempo.tempo.retention: 72h`) and a ceiling of 4 MB of spans a second; watch the claim
+when a load test runs longer: `kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary` shows how full it is. On a full claim Tempo cannot
+delete old traces either. Enlarge the claim, or delete it together with the Pod; the traces are lost then.
 
 ## Open Grafana
 
@@ -80,21 +88,26 @@ kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localh
 Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
 `observability-env`, never prints it, and no file here holds it). Grafana reads it from that Secret, mounted as a file, when it
 starts, so after a change of the Secret restart it (`kubectl rollout restart deployment/grafana -n monitoring`). To read it back: `kubectl get secret observability-env -n monitoring
--o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
+-o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default), `Loki` and `Tempo` are provisioned. The dashboards are in the
 folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route; durations cover all tenants) and
-`Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus and Loki can also be reached the same way
-(`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
+`Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus, Loki and Tempo can also be reached the same way
+(`svc/prometheus-server` 9090:80, `svc/loki` 3100, `svc/tempo` 3200) for a raw query.
+
+**From a log line to its trace and back.** A log line with a `trace_id` has the link *Trace* in its details; from a span, *Logs for
+this span* shows the log lines of the same trace in the namespace `prod`, five minutes around the span. Without a log line: Explore >
+Tempo, for example `{resource.service.name="payments" && duration>1s}`.
 
 ## How the services hook in
 
-Nothing in a service needs to know Loki, Prometheus or Fluent Bit.
+Nothing in a service needs to know Loki, Prometheus or Fluent Bit. Only for traces it gets an address, and without one it sends none.
 
 | What | Convention |
 |---|---|
-| Logs | One JSON object per line on **stdout** (pino): `level`, `time`, `msg`, **`service`**, **`tenantId`** (where there is one), **`correlationId`**. A line that is not JSON (a stack trace) is kept as text. Nothing is written to a file |
+| Logs | One JSON object per line on **stdout** (pino): `level`, `time`, `msg`, **`service`**, **`tenantId`** (where there is one), **`correlationId`**, **`trace_id`** (32 hex digits, in a request with a trace). A line that is not JSON (a stack trace) is kept as text. Nothing is written to a file |
 | Metrics | `GET /metrics` on **`METRICS_PORT` 9464**: prom-client 15 defaults plus `http_requests_total` (counter) and `http_request_duration_seconds` (histogram), labels `{method, route, status_code}`; the counter also has `tenant` |
+| Traces | **`OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo.monitoring:4318`**, OTLP over HTTP (`OTEL_EXPORTER_OTLP_PROTOCOL` `http/protobuf` or `http/json`; the SDK adds `/v1/traces` to the address). There is no gRPC port 4317. No tokens, SQL values or addresses in spans |
 | Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
-| Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics` |
+| Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics`. In the other direction only the namespace `prod` may send to Tempo, and only to port 4318; a service whose own policy limits egress has to allow the namespace `monitoring` on that port |
 
 The row **Saturation** of `RED of one service` reads these as well. A panel stays empty while nothing serves its series.
 
@@ -118,6 +131,8 @@ What the stack does with them:
 - **Loki labels** (few and stable, because Loki indexes labels only): `namespace`, `app` (the Pod's `app.kubernetes.io/name`, the
   chart name), `tenant` (the JSON field `tenantId`; a line without one has no `tenant` label) and `job`. **`correlationId` is
   not a label**: it is searched in the line (`|= "<id>"`). Rule of thumb: a label gets a handful of values.
+- **Traces**: Tempo keeps every trace it gets, for three days like the logs; there is no collector and no sampling (ADR-072). The
+  gateway sends none, so a trace begins at the first service.
 - **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, and on the counter `tenant`) plus `service` (the Pod's chart name, set by
   the scrape job), `namespace` and `pod`. Queries group by `service`.
 - **Traefik and Keycloak** do not use the two names above. The bottom row of `RED overview` reads `traefik_entrypoint_requests_total`
@@ -226,8 +241,8 @@ is done after the first deploy and written into this section (what was measured,
    95th percentile per route over the range, the panel *Duration* shows p50, p95 and p99. Pick the route with the worst p95 **and** a
    real share of the traffic; a slow route nobody calls is not worth it. Read *Errors* by route too (a high p95 that comes from a timeout
    on a dependency is a different problem) and the memory and CPU row of the overview (a Pod near its limit throttles).
-3. **Find where the time goes.** Dashboard `Logs`, same range, the service and the `correlationId` of one slow request: the lines show
-   which calls it made and how long each took (`responseTime`). Look for the same query repeated per row (N+1), a call in a loop, a
+3. **Find where the time goes.** Dashboard `Logs`, same range, the service and one slow request (`responseTime`): the link *Trace* of its
+   log line shows which calls it made and how long each took. Look for the same query repeated per row (N+1), a call in a loop, a
    missing index (`EXPLAIN` on the statement) or a synchronous call that could be an event.
 4. **Change one thing**, in one pull request whose description names the metric it moves: a missing index on the ledger or a read
    model, an HTTP call replaced by a local copy of the data, a connection pool size, a cache on a read route, or a request or limit that
@@ -240,9 +255,9 @@ is done after the first deploy and written into this section (what was measured,
 
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
-request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
-against the Kubernetes schemas, the 17 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
-no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
+request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the five charts pinned and vendored, strict lint, the renders
+against the Kubernetes schemas, the 24 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
+no Secret in the render, exactly five workloads). A push to `main` starts the pipeline only after these passed.
 The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
 as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and rolls the release back when it fails
@@ -278,4 +293,10 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
 7. **The bottom row of `RED overview`** (Traefik, Keycloak) has not been checked against a scrape in a cluster; look at it at the
    first deploy.
-8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
+8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
+9. **Tempo has not run in a container or a cluster.** Its memory and its disk use above are estimates; measure both once the services send.
+10. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
+    after a start and later about once a minute. Harmless; it asks itself for compaction work.
+11. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
+    ([traefik/traefik#14602](https://github.com/traefik/traefik/issues/14602)). When they are switched on, the policy `tempo-traces` has to
+    admit the namespace `gateway` too.

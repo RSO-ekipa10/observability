@@ -1,7 +1,7 @@
 {{- /*
   Ingress rules only; egress stays open because Fluent Bit and Prometheus call the API server and Prometheus scrapes Pods
-  of other namespaces. Nothing from another namespace gets in. The only client besides the stack itself is the smoke-test
-  Pod of this release. kubectl port-forward is not filtered: it enters through the node's container runtime.
+  of other namespaces. From another namespace only the services in prod get in, and only to the port where Tempo takes
+  their traces. The one other client besides the stack itself is the smoke-test Pod of this release. kubectl port-forward is not filtered: it enters through the node's container runtime.
   The objects do nothing unless the cluster runs a policy engine.
 */ -}}
 {{- if .Values.networkPolicy.enabled }}
@@ -15,6 +15,12 @@
       (dict "name" "prometheus" "port" 9090
             "target" (dict "app.kubernetes.io/name" "prometheus" "app.kubernetes.io/component" "server")
             "clients" (list (dict "matchLabels" (dict "app.kubernetes.io/name" "grafana")) $smokeTest))
+      (dict "name" "tempo" "port" 3200
+            "target" (dict "app.kubernetes.io/name" "tempo")
+            "clients" (list (dict "matchLabels" (dict "app.kubernetes.io/name" "grafana")) $smokeTest))
+      (dict "name" "tempo-traces" "port" 4318
+            "target" (dict "app.kubernetes.io/name" "tempo")
+            "namespace" "prod")
       (dict "name" "grafana" "port" 3000
             "target" (dict "app.kubernetes.io/name" "grafana")
             "clients" (list $smokeTest)) }}
@@ -37,6 +43,11 @@ spec:
         - protocol: TCP
           port: {{ $policy.port }}
       from:
+        {{- with $policy.namespace }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
         {{- range $policy.clients }}
         - podSelector:
             {{- toYaml . | nindent 12 }}

@@ -12,3 +12,6 @@ loki:
     limits_config:
       reject_old_samples_max_age: 24h
       retention_period: 24h
+tempo:
+  persistence: { size: 1Gi }
+  tempo: { retention: 24h }
