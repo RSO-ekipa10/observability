@@ -8,7 +8,7 @@ route and status_code, the counter also with tenant.
 The traffic is random: DEMO_RATE requests a second over two tenants and four routes, DEMO_ERROR_RATE of them answered
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
 For the saturation row it also serves the event-loop lag, the database pool gauges, GraphQL errors by code and the
-broker's consumer series, with made-up values.
+broker's series, with made-up values.
 Standard library only.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -94,6 +94,12 @@ def saturation_metrics():
         'db_pool_connections{state="idle"} %d' % (10 - busy),
         "# TYPE db_pool_waiting_clients gauge",
         "db_pool_waiting_clients %d" % (busy == 8),
+        "# TYPE nats_server_total_streams gauge",  # missing, the broker counts as down
+        "nats_server_total_streams 1",
+        "# TYPE nats_server_max_storage gauge",
+        "nats_server_max_storage 1073741824",
+        "# TYPE nats_stream_total_bytes gauge",
+        'nats_stream_total_bytes{stream_name="DEMO"} 1048576',
         "# TYPE nats_consumer_num_pending gauge",
         "nats_consumer_num_pending{%s} %d" % (durable, random.randint(0, 5)),
         "# TYPE nats_consumer_num_ack_pending gauge",

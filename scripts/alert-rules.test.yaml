@@ -1,0 +1,106 @@
+# Cases for `promtool test rules`, run against the rules that scripts/alert-rules.py takes from helm/alerting/rules.yaml.
+# Series are made up; an empty exp_alerts means the rule stays quiet.
+rule_files: [rules.json]
+evaluation_interval: 1m
+tests:
+  - name: broker answering
+    interval: 1m
+    input_series:
+      - {series: 'nats_server_total_streams{service="nats"}', values: "4x20"}
+      - {series: 'up{service="nats"}', values: "1x20"}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: chance-broker-down, exp_alerts: []}
+
+  - name: broker's own series gone while the exporter still answers
+    interval: 1m
+    input_series:
+      - {series: 'nats_server_total_streams{service="nats"}', values: "4x5 stale"}
+      - {series: 'up{service="nats"}', values: "1x20"}
+    alert_rule_test:
+      - {eval_time: 6m, alertname: chance-broker-down, exp_alerts: []}
+      - eval_time: 10m
+        alertname: chance-broker-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: nats}
+
+  - name: scrape of the broker failing
+    interval: 1m
+    input_series:
+      - {series: 'nats_server_total_streams{service="nats"}', values: "4x20"}
+      - {series: 'up{service="nats"}', values: "0x20"}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: chance-broker-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: nats}
+
+  - name: storage below the line
+    interval: 1m
+    input_series:
+      - {series: 'nats_stream_total_bytes{stream_name="MARKETS"}', values: "400x20"}
+      - {series: 'nats_stream_total_bytes{stream_name="TRADING"}', values: "390x20"}
+      - {series: 'nats_server_max_storage', values: "1000x20"}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: chance-jetstream-storage, exp_alerts: []}
+
+  - name: storage above 80 %
+    interval: 1m
+    input_series:
+      - {series: 'nats_stream_total_bytes{stream_name="MARKETS"}', values: "400x20"}
+      - {series: 'nats_stream_total_bytes{stream_name="TRADING"}', values: "450x20"}
+      - {series: 'nats_server_max_storage', values: "1000x20"}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: chance-jetstream-storage
+        exp_alerts:
+          - exp_labels: {severity: warning, service: nats}
+
+  - name: backlog growing, steady and small
+    interval: 1m
+    input_series:
+      - {series: 'nats_consumer_num_pending{stream_name="TRADING",consumer_name="audit-trading"}', values: "20+5x30"}
+      - {series: 'nats_consumer_num_pending{stream_name="MARKETS",consumer_name="trading"}', values: "50x30"}
+      - {series: 'nats_consumer_num_pending{stream_name="TENANTS",consumer_name="markets"}', values: "0+0.2x30"}
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: chance-consumer-backlog
+        exp_alerts:
+          - exp_labels: {severity: warning, service: nats, stream_name: TRADING, consumer_name: audit-trading}
+
+  - name: an internal GraphQL error
+    interval: 1m
+    input_series:
+      - {series: 'graphql_errors_total{service="market-data",code="internal_error"}', values: "0x5 1x10"}
+      - {series: 'graphql_errors_total{service="other",code="bad_user_input"}', values: "0+1x15"}
+      - {series: 'graphql_errors_total{service="other",code="internal_error"}', values: "3x15"}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: chance-graphql-internal-errors, exp_alerts: []}
+      - eval_time: 7m
+        alertname: chance-graphql-internal-errors
+        exp_alerts:
+          - exp_labels: {severity: warning, service: market-data}
+
+  - name: a few tenants and refusals
+    interval: 1m
+    input_series:
+      - {series: 'tenants_created_total', values: "0x10 5x60"}
+      - {series: 'tenant_creation_refused_total{reason="slug_taken"}', values: "0x10 8x60"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: chance-tenant-creation-spike, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-tenant-creation-refusals, exp_alerts: []}
+
+  - name: many tenants and refusals
+    interval: 1m
+    input_series:
+      - {series: 'tenants_created_total', values: "0x10 15x60"}
+      - {series: 'tenant_creation_refused_total{reason="slug_taken"}', values: "0x10 12x60"}
+      - {series: 'tenant_creation_refused_total{reason="tenant_limit_reached"}', values: "0x10 12x60"}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: chance-tenant-creation-spike
+        exp_alerts:
+          - exp_labels: {severity: warning, service: tenants}
+      - eval_time: 30m
+        alertname: chance-tenant-creation-refusals
+        exp_alerts:
+          - exp_labels: {severity: warning, service: tenants}

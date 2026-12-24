@@ -1,6 +1,7 @@
 # The checks only this stack needs, run beside the shared pipeline that ci-cd.yml calls. They cover: the workflows, the four
 # charts (exact versions, vendored), strict lint, the renders against the Kubernetes schemas of the cluster, the refusals of
-# the values schema, the masking of the gateway's log, the provisioning files and the rules of the stack. Nothing here deploys.
+# the values schema, the masking of the gateway's log, the alert queries, the provisioning
+# files and the rules of the stack. Nothing here deploys.
 #
 # ci-cd.yml calls this file as the job "chart-rules", which makes the check "chart-rules / test". Rename the job id "test"
 # only together with the branch ruleset.
@@ -20,6 +21,7 @@ env:
   HELM_VERSION: v4.3.1 # Helm 4 (ADR-047), the same as the shared workflow
   KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
   ACTIONLINT_IMAGE: docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  PROMETHEUS_IMAGE: quay.io/prometheus/prometheus:v3.16.0@sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd # as in helm/values.yaml
 
 defaults:
   run:
@@ -114,6 +116,12 @@ jobs:
 
       - name: Check that codes and addresses are taken out of the gateway's log
         run: python3 scripts/gateway-log-check.py
+
+      - name: Try the alert queries with promtool
+        run: |
+          python3 scripts/alert-rules.py "$RUNNER_TEMP/alert-rules"
+          docker run --rm -v "$RUNNER_TEMP/alert-rules":/rules -w /rules --entrypoint promtool "$PROMETHEUS_IMAGE" \
+            test rules alert-rules.test.yaml
 
       - name: Check the provisioning files parse
         run: |

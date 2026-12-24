@@ -1,6 +1,6 @@
-# Grafana alert rules for REQ-19 and REQ-20, evaluated once a minute. templates/alerting.yaml copies this file verbatim into
-# the ConfigMap chance-alerting, which is why Grafana's {{ }} placeholders in the annotations are safe from Helm. The
-# datasource uids loki and prometheus come from values.yaml; the contact point and policy are in templates/alerting.yaml.
+# Grafana alert rules, evaluated once a minute. scripts/alert-rules.py tries the Prometheus ones.
+# templates/alerting.yaml copies this file verbatim into the ConfigMap chance-alerting, which is why Grafana's {{ }}
+# placeholders in the annotations are safe from Helm. The datasource uids loki and prometheus come from values.yaml; the contact point and policy are in templates/alerting.yaml.
 # Every rule is the same three-step chain: A runs the query, B reduces it to one number, C compares it with the threshold.
 apiVersion: 1
 groups:
@@ -51,6 +51,261 @@ groups:
               expression: B
               conditions:
                 - evaluator: {type: gt, params: [0.05]}
+
+      # The broker, from the exporter in its Pod. While the server is down the exporter still answers and keeps the last
+      # nats_varz_* values, so its JetStream series going missing counts as down too.
+      - uid: chance-broker-down
+        title: The broker is down
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: nats
+        annotations:
+          summary: 'NATS does not answer'
+          description: 'Events wait in the services'' outboxes. Look at the Pod of the broker (kubectl get pods -n prod), then its lines in Chance / Logs.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: max(absent(nats_server_total_streams) or up{service="nats"} == bool 0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      - uid: chance-jetstream-storage
+        title: JetStream storage is filling up
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: nats
+        annotations:
+          summary: 'The streams use more than 80 % of the JetStream storage limit'
+          description: 'At the limit every publish is refused. See which stream is large (nats_stream_total_bytes) and check its max_age.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: sum(nats_stream_total_bytes) / max(nats_server_max_storage)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.8]}
+
+      - uid: chance-consumer-backlog
+        title: A consumer backlog keeps growing
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: nats
+        annotations:
+          summary: 'The durable consumer {{ $labels.consumer_name }} of {{ $labels.stream_name }} falls behind'
+          description: 'Open Chance / RED of one service for the service the consumer is named after (backlog, redelivered, event-loop lag), then its lines in Chance / Logs.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: deriv(nats_consumer_num_pending[10m]) > 0 and nats_consumer_num_pending > 10
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      # A new code="internal_error" series is seen from its second sample on, so a service has to serve it at 0 from its start.
+      - uid: chance-graphql-internal-errors
+        title: GraphQL answers internal errors
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.service }} answered a GraphQL request with an internal error'
+          description: 'Open Chance / Logs, filter on {{ $labels.service }} and follow the correlation id of the failed request.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: sum by (service) (increase(graphql_errors_total{code="internal_error"}[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      # For the platform admin: creating a tenant is open to every verified user.
+      - uid: chance-tenant-creation-spike
+        title: Many tenants are being created
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: tenants
+        annotations:
+          summary: 'More than 10 tenants were created in the last hour'
+          description: 'Look at the new tenants in Chance / Logs (service tenants); creation can be paused in the tenants service.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 3600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: sum(increase(tenants_created_total[1h]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [10]}
+
+      - uid: chance-tenant-creation-refusals
+        title: Many tenant creations are refused
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          service: tenants
+        annotations:
+          summary: 'More than 20 attempts to create a tenant were refused in the last hour'
+          description: 'The reason label of tenant_creation_refused_total says why; then read the lines of tenants in Chance / Logs.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 3600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: sum(increase(tenant_creation_refused_total[1h]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [20]}
 
   # REQ-19, logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
   # in namespace prod that names the event fires the rule, so a service has to log the event's name or type at a level that
