@@ -1,6 +1,6 @@
 # The checks only this stack needs, run beside the shared pipeline that ci-cd.yml calls. They cover: the workflows, the four
 # charts (exact versions, vendored), strict lint, the renders against the Kubernetes schemas of the cluster, the refusals of
-# the values schema, the provisioning files and the rules of the stack. Nothing here deploys.
+# the values schema, the masking of the gateway's log, the provisioning files and the rules of the stack. Nothing here deploys.
 #
 # ci-cd.yml calls this file as the job "chart-rules", which makes the check "chart-rules / test". Rename the job id "test"
 # only together with the branch ruleset.
@@ -111,6 +111,9 @@ jobs:
 
       - name: Check that the values schema refuses what it must
         run: bash scripts/schema-refusals.sh
+
+      - name: Check that codes and addresses are taken out of the gateway's log
+        run: python3 scripts/gateway-log-check.py
 
       - name: Check the provisioning files parse
         run: |
