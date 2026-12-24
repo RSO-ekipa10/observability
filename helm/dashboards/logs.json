@@ -21,13 +21,18 @@
         "name": "namespace",
         "label": "Namespace",
         "type": "custom",
-        "description": "prod: the services; monitoring: the stack itself",
-        "query": "prod,monitoring",
+        "description": "prod: the services; gateway: Traefik and the token proxy; monitoring: the stack itself",
+        "query": "prod,gateway,monitoring",
         "options": [
           {
             "selected": true,
             "text": "prod",
             "value": "prod"
+          },
+          {
+            "selected": false,
+            "text": "gateway",
+            "value": "gateway"
           },
           {
             "selected": false,

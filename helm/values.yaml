@@ -183,7 +183,11 @@ loki:
     image:
       tag: 3.7.9
       digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
-    commonConfig: { replication_factor: 1 }
+    commonConfig:
+      replication_factor: 1
+      # The chart points this at the Service loki:9095, so Loki's call to itself would leave the Pod, and the
+      # NetworkPolicy of Loki admits port 3100 only. The single binary is its own compactor, so it calls its own Pod.
+      compactor_grpc_address: localhost:9095
     storage: { type: filesystem }
     schemaConfig:
       configs:
@@ -249,8 +253,8 @@ loki:
   bloomGateway: { replicas: 0 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# Fluent Bit: one Pod per node (DaemonSet). It tails the container logs of the namespaces prod and monitoring, unpacks
-# each service's JSON line, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
+# Fluent Bit: one Pod per node (DaemonSet). It tails the container logs of the namespaces prod, gateway and monitoring,
+# unpacks each JSON line, adds the Kubernetes metadata and ships to Loki with the labels namespace, app and tenant.
 fluent-bit:
   fullnameOverride: fluent-bit
   image:
@@ -267,19 +271,81 @@ fluent-bit:
     prometheus.io/scrape: "true"
     prometheus.io/port: "2020"
     prometheus.io/path: /api/v1/metrics/prometheus
+  # What must not be stored of Traefik's access log. Whoever knows an invite code or the id of a payment page can use it,
+  # so these parts of a path are hidden, and so is every other long segment that is no UUID and no file name (a code
+  # behind a mistyped path). The addresses of the visitors are personal data nobody here needs.
+  luaScripts:
+    gateway-log.lua: |
+      local HIDDEN = ":hidden"
+      local LONG = 16
+      local SECRET_AFTER = { invites = true, checkout = true, ["checkout-sessions"] = true }
+      local HEX = "%x"
+      local UUID = "^" .. table.concat({ HEX:rep(8), HEX:rep(4), HEX:rep(4), HEX:rep(4), HEX:rep(12) }, "%-") .. "$"
+
+      local function hide(segment, previous)
+        if segment == "" or segment == "accept" then return segment end
+        if SECRET_AFTER[previous] then return HIDDEN end
+        if #segment < LONG or SECRET_AFTER[segment] or segment:find(UUID) or segment:find(".", 1, true) then return segment end
+        return HIDDEN
+      end
+
+      local function clean_path(path)
+        local previous = ""
+        return (path:gsub("[?#].*", ""):gsub("[^/]+", function(segment)
+          local shown = hide(segment, previous)
+          previous = segment
+          return shown
+        end))
+      end
+
+      -- Traefik's own log names visitors and URLs too: "... HTTP handler [<address> - <url>]: ...", "tcp <own>-><visitor>: ..."
+      local function clean_text(text)
+        return (text:gsub("HTTP handler %[.*%]", "HTTP handler [:hidden]"):gsub("%->[^%s]+:%d+", "->:hidden"))
+      end
+
+      function clean(tag, timestamp, record)
+        record.ClientAddr, record.ClientHost, record.ClientPort = nil, nil, nil
+        if type(record.RequestPath) == "string" then record.RequestPath = clean_path(record.RequestPath) end
+        for _, field in ipairs({ "message", "error" }) do
+          if type(record[field]) == "string" then record[field] = clean_text(record[field]) end
+        end
+        -- A line that is still text here is a piece of a JSON line that was cut, so its path cannot be found.
+        if record.log ~= nil and tag:find("_gateway_traefik-", 1, true) then record.log = HIDDEN end
+        return 2, timestamp, record
+      end
   config:
+    # The chart's own [SERVICE] block plus a buffer on disk. While Loki is away (its Pod restarts, or the first rollout,
+    # where Fluent Bit may start first) the chunks wait in a folder of /var/log on the node, which is mounted anyway.
+    # At most 8 chunks (about 2 MB each) are held in memory, the rest of a backlog stays on disk.
+    service: |
+      [SERVICE]
+          Daemon Off
+          Flush {{ .Values.flush }}
+          Log_Level {{ .Values.logLevel }}
+          Parsers_File /fluent-bit/etc/parsers.conf
+          Parsers_File /fluent-bit/etc/conf/custom_parsers.conf
+          HTTP_Server On
+          HTTP_Listen 0.0.0.0
+          HTTP_Port {{ .Values.metricsPort }}
+          Health_Check On
+          storage.path /var/log/flb-storage/
+          storage.sync normal
+          storage.max_chunks_up 8
+          storage.backlog.mem_limit 5M
     inputs: |
       [INPUT]
           Name tail
           Tag kube.*
           # The kubelet names the files <pod>_<namespace>_<container>-<id>.log, so there is one pattern per namespace.
+          # gateway holds Traefik (JSON lines) and the token proxy (plain text): errors, time-outs, failed logins.
           # Fluent Bit's own log is excluded: otherwise it would ship what it writes about shipping.
-          Path /var/log/containers/*_prod_*.log,/var/log/containers/*_monitoring_*.log
+          Path /var/log/containers/*_prod_*.log,/var/log/containers/*_gateway_*.log,/var/log/containers/*_monitoring_*.log
           Exclude_Path /var/log/containers/*_monitoring_fluent-bit-*.log
           # AKS runs containerd (CRI lines); lines of Docker's json-file driver parse as well.
           multiline.parser docker, cri
           Skip_Long_Lines on
-          Mem_Buf_Limit 5MB
+          # Chunks are written to storage.path as well, so they survive a restart and can wait for Loki.
+          storage.type filesystem
           # The offsets in this file survive a restart of the Pod, so no line is lost or sent twice.
           DB /var/log/flb_kube.db
           DB.sync normal
@@ -289,6 +355,9 @@ fluent-bit:
           Name kubernetes
           Match kube.*
           Kube_URL https://kubernetes.default.svc:443
+          # A Pod object larger than the default 32 KiB would get no metadata, and so no namespace or app label.
+          # 0 lets the buffer grow as needed.
+          Buffer_Size 0
           # A JSON line becomes record fields (level, msg, tenantId, correlationId, ...); any other line (stack trace,
           # banner) stays whole in the field "log".
           Merge_Log on
@@ -297,6 +366,12 @@ fluent-bit:
           Annotations off
           K8S-Logging.Parser off
           K8S-Logging.Exclude off
+      [FILTER]
+          # Takes codes, payment page ids and client addresses out of the gateway's lines (luaScripts above).
+          Name lua
+          Match kube.*_gateway_*
+          script /fluent-bit/scripts/gateway-log.lua
+          call clean
       [FILTER]
           # Lifts the Kubernetes metadata to the top level (k8s_pod_name, k8s_labels, ...), where the output can name it.
           Name nest
@@ -316,6 +391,10 @@ fluent-bit:
           Labels job=fluent-bit,namespace=$k8s_namespace_name,app=$k8s_labels['app.kubernetes.io/name'],tenant=$tenantId
           Line_Format json
           Remove_Keys k8s_labels,k8s_namespace_name,k8s_pod_id,k8s_docker_id,k8s_container_hash,k8s_container_image,k8s_host
+          # Retry until Loki is back instead of dropping a chunk. At most 100 MB wait on disk (then the oldest go), so a
+          # long outage cannot fill the node.
+          Retry_Limit no_limits
+          storage.total_limit_size 100M
 
 # ---------------------------------------------------------------------------------------------------------------
 # Keys of this chart itself.

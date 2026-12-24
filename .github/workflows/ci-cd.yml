@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer push cancels the older run of the same pull request or branch. Runs on main and manual runs share one group
+  # A newer push cancels the older run of the same pull request. Runs on main and manual runs share one group
   # and are never cancelled, since killing a `helm upgrade` leaves the release stuck.
   group: ${{ github.workflow }}-${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'main' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

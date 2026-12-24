@@ -1,7 +1,7 @@
 # observability
 
 The logging (REQ-19) and metrics (REQ-20) stacks of **Chance**, for one small AKS node: **Fluent Bit** ships the JSON logs
-of the services to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
+of the services and of the gateway to **Loki**, which stores them, one plain **Prometheus** server scrapes the services' `/metrics`, and
 **Grafana** shows both (ADR-035, ADR-036). There is no code here: the repository is a Helm chart that wraps the four official
 charts, adds two ConfigMaps of provisioning files, NetworkPolicies and a smoke test, a compose file with a demo and the checks that keep them
 honest, and runs the organization's shared pipeline.
@@ -18,7 +18,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The two alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
-| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 15 values) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 16 values), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
@@ -48,7 +48,7 @@ is an estimate.
 
 | Component | CPU request | Memory request | Memory limit | Disk | Why |
 |---|---|---|---|---|---|
-| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (a position file in `/var/log` on the node) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); the buffer of the tail input is 5 MB; the limit allows a burst of lines |
+| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (on the node, in `/var/log`: a position file, and while Loki is away up to 100 MB of unsent chunks) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); of a backlog at most 8 chunks (about 2 MB each) are held in memory; the limit allows a burst of lines |
 | Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
 | Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are estimated for the services; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
 | Grafana | 50m | 256 Mi | 512 Mi | none | 371 MiB in use in the demo with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, which takes it to 419 to 440 MiB); more than the request, 140 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
@@ -81,7 +81,7 @@ Log in as `admin` with the password from the organization secret `OBSERVABILITY_
 `observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
 -o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
 folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route) and
-`Logs` (filter by namespace, service and tenant, type a correlation id). Prometheus and Loki can also be reached the same way
+`Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus and Loki can also be reached the same way
 (`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
 
 ## How the services hook in
@@ -97,11 +97,22 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit.
 
 What the stack does with them:
 
+- **Which logs**: Fluent Bit reads the Pods of the namespaces `prod`, `gateway` and `monitoring`. In `gateway`, Traefik writes its
+  log and access log as JSON; the token proxy writes plain text, so its lines have no fields and are found by searching the
+  text. While Loki is away Fluent Bit keeps the unsent chunks on the node and retries.
+- **What is taken out of the access log**: an invite code or the id of a payment page works for whoever reads it, so a path is
+  stored as `/v1/invites/:hidden/accept` or `/checkout/:hidden`, and any other segment of 16 characters or more that is no UUID
+  and no file name is hidden too. The visitors' addresses are dropped, also from the
+  messages of Traefik's own log, and a line of Traefik that was cut (so it is no JSON) is stored as `:hidden`.
+  `scripts/gateway-log-check.py` tries these cases with the real Fluent Bit.
 - **Loki labels** (few and stable, because Loki indexes labels only): `namespace`, `app` (the Pod's `app.kubernetes.io/name`, the
   chart name), `tenant` (the JSON field `tenantId`; a line without one has no `tenant` label) and `job`. **`correlationId` is
   not a label**: it is searched in the line (`|= "<id>"`). Rule of thumb: a label gets a handful of values.
 - **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, `tenant`) plus `service` (the Pod's chart name, set by
   the scrape job), `namespace` and `pod`. Queries group by `service`.
+- **Traefik and Keycloak** do not use the two names above. The bottom row of `RED overview` reads `traefik_entrypoint_requests_total`
+  and `traefik_entrypoint_request_duration_seconds` (the edge) and `http_server_requests_seconds_count` (the identity service). The
+  row ignores the `Service` and `Tenant` pickers, and the error-rate alert does not cover these two.
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
 
@@ -180,7 +191,7 @@ is done after the first deploy and written into this section (what was measured,
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
-against the Kubernetes schemas, the 15 refusals of the values schema, valid provisioning files, and the rules of the stack (ClusterIP only,
+against the Kubernetes schemas, the 16 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
 no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
 The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
@@ -213,6 +224,8 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 3. **Grafana's e-mail.** Decide whether alerts go to an address (needs an SMTP server) or stay as visible alert state. **Open question for the team.**
 4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
-5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file there.
+5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
 6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-7. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
+7. **The bottom row of `RED overview`** (Traefik, Keycloak) has not been checked against a scrape in a cluster; look at it at the
+   first deploy.
+8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
