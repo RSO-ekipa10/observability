@@ -1,5 +1,6 @@
 # Run by `helm test` after each deploy. The Pod asks every server whether it is ready, through the Service name:
 #   Loki        /ready                  answers "ready"
+#   Tempo       /ready                  answers "ready"
 #   Prometheus  /-/ready                answers "Prometheus Server is Ready."
 #   Grafana     /api/health             a JSON document with "database": "ok", no login needed
 # Prometheus must also report one healthy target (itself), which shows its configuration loaded. A failed probe fails the
@@ -58,4 +59,5 @@ spec:
           probe prometheus http://prometheus-server:80/-/ready Ready || failed=1
           probe prometheus-targets http://prometheus-server:80/api/v1/targets '"health":"up"' || failed=1
           probe loki http://loki:3100/ready ready || failed=1
+          probe tempo http://tempo:3200/ready ready || failed=1
           exit "$failed"

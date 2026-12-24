@@ -1,7 +1,7 @@
 {
   "uid": "chance-red-service",
   "title": "Chance / RED of one service",
-  "description": "Rate, errors and duration of one service (REQ-20) by route, status and tenant. Pick the service, then filter by tenant and route. The duration panels ignore the tenant.",
+  "description": "Rate, errors and duration of one service by route, status and tenant. Pick the service, then filter by tenant and route. The duration panels ignore the tenant.",
   "tags": [
     "chance",
     "metrics",

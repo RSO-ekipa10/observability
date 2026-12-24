@@ -1,9 +1,11 @@
-"""Demo service for compose.yaml: logs and metrics in the format the Chance services agreed on.
+"""Demo service for compose.yaml: logs, metrics and traces in the format the Chance services agreed on.
 
 Logs: one JSON object per line on stdout (pino style): level (30 info, 40 warn, 50 error), time in epoch milliseconds,
-service, msg, and tenantId and correlationId where a request has them.
+service, msg, and tenantId, correlationId and trace_id where a request has them.
 Metrics: GET /metrics on METRICS_PORT, http_requests_total and http_request_duration_seconds with the labels method,
 route and status_code, the counter also with tenant.
+Traces: two spans a request (the request and a query inside it), sent as OTLP over HTTP to OTEL_EXPORTER_OTLP_ENDPOINT;
+without that setting none.
 
 The traffic is random: DEMO_RATE requests a second over two tenants and four routes, DEMO_ERROR_RATE of them answered
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
@@ -20,6 +22,7 @@ import os
 import random
 import threading
 import time
+import urllib.request
 import uuid
 
 PORT = int(os.environ.get("METRICS_PORT", "9464"))
@@ -27,6 +30,7 @@ SERVICE = os.environ.get("DEMO_SERVICE", "demo-service")
 ERROR_RATE = float(os.environ.get("DEMO_ERROR_RATE", "0.02"))
 RATE = float(os.environ.get("DEMO_RATE", "8"))
 FAILED_EVERY = float(os.environ.get("DEMO_WITHDRAWAL_FAILED_EVERY", "90"))
+OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").rstrip("/")
 
 BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]  # prom-client's default buckets
 EDGE_BUCKETS = [0.1, 0.3, 1, 1.2, 5]  # the gateway's Traefik, with the bucket the request objective needs
@@ -44,6 +48,7 @@ requests = {}  # (method, route, status_code, tenant) -> count
 durations = {}  # (method, route, status_code) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
 edge = {}  # (code, method) -> like durations
 graphql_errors = {"bad_user_input": 0, "internal_error": 0}  # code -> count; both exist from the start
+spans = []  # finished and not sent yet
 
 
 def log(level, msg, tenant=None, correlation_id=None, **fields):
@@ -79,6 +84,44 @@ def histogram_lines(name, lab, bounds, s):
     out.append("%s_sum{%s} %.6f" % (name, lab, s["sum"]))
     out.append("%s_count{%s} %d" % (name, lab, s["n"]))
     return out
+
+
+def record_trace(method, route, status, seconds):
+    """Queues the spans of a request that ends now and returns its trace id."""
+    trace_id, request_id = os.urandom(16).hex(), os.urandom(8).hex()
+    end = time.time_ns()
+    start = end - int(seconds * 1e9)
+
+    def span(span_id, name, kind, begin, finish, **more):
+        return {"traceId": trace_id, "spanId": span_id, "name": name, "kind": kind,
+                "startTimeUnixNano": str(begin), "endTimeUnixNano": str(finish), **more}
+
+    request = span(request_id, "%s %s" % (method, route), 2, start, end,
+                   attributes=[{"key": "http.route", "value": {"stringValue": route}},
+                               {"key": "http.response.status_code", "value": {"intValue": str(status)}}],
+                   status={"code": 2 if status >= 500 else 0})
+    query = span(os.urandom(8).hex(), "SELECT", 3, start + (end - start) // 5, end - (end - start) // 5,
+                 parentSpanId=request_id)
+    with lock:
+        spans.extend([request, query])
+    return trace_id
+
+
+def send_traces():
+    resource = {"attributes": [{"key": "service.name", "value": {"stringValue": SERVICE}}]}
+    while True:
+        time.sleep(2)
+        with lock:
+            batch = spans[:]
+            spans.clear()
+        if not batch:
+            continue
+        body = json.dumps({"resourceSpans": [{"resource": resource, "scopeSpans": [{"spans": batch}]}]}).encode()
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                OTLP_ENDPOINT + "/v1/traces", body, {"Content-Type": "application/json"}), timeout=5).close()
+        except OSError:
+            pass  # Tempo is still starting; a demo may lose these
 
 
 def render_metrics():
@@ -169,6 +212,8 @@ def request_loop():
                 graphql_errors["internal_error" if status == 500 and ERROR_RATE >= 0.1 else "bad_user_input"] += 1
 
         detail = {"method": method, "route": route, "statusCode": status, "responseTime": round(seconds * 1000)}
+        if OTLP_ENDPOINT:
+            detail["trace_id"] = record_trace(method, route, status, seconds)
         if status >= 500:
             log(50, "request failed", tenant, correlation_id, **detail)
         elif random.random() < 0.3:
@@ -184,4 +229,6 @@ def request_loop():
 if __name__ == "__main__":
     log(30, "listening on %d" % PORT)
     threading.Thread(target=request_loop, daemon=True).start()
+    if OTLP_ENDPOINT:
+        threading.Thread(target=send_traces, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

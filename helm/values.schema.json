@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "Values of the observability chart",
-  "description": "Guards the contract of the stack: the Service names used by the datasources and the smoke test, ClusterIP only, no password in a values file, no Alertmanager or other extra Pods, Loki on a claim. Keys under fluent-bit, loki, prometheus and grafana belong to the official charts and are only checked where this chart relies on them.",
+  "description": "Guards the contract of the stack: the Service names used by the datasources and the smoke test, ClusterIP only, no password in a values file, no Alertmanager or other extra Pods, Loki and Tempo on a claim. Keys under fluent-bit, loki, tempo, prometheus and grafana belong to the official charts and are only checked where this chart relies on them.",
   "type": "object",
   "additionalProperties": false,
   "definitions": {
@@ -141,6 +141,34 @@
                 "size": { "$ref": "#/definitions/quantity" }
               }
             }
+          }
+        }
+      }
+    },
+    "tempo": {
+      "type": "object",
+      "properties": {
+        "fullnameOverride": { "const": "tempo", "description": "Keeps the Service tempo: the services send to port 4318, Grafana reads from 3200" },
+        "replicas": { "const": 1 },
+        "service": { "$ref": "#/definitions/clusterIP" },
+        "route": {
+          "type": "object",
+          "properties": { "main": { "$ref": "#/definitions/off" } }
+        },
+        "tempoQuery": { "$ref": "#/definitions/off" },
+        "config": { "type": "string", "pattern": "reporting_enabled: false", "description": "No usage statistics to Grafana Labs" },
+        "tempo": {
+          "type": "object",
+          "properties": {
+            "tag": { "type": "string", "pattern": "^[^@]+@sha256:[0-9a-f]{64}$", "description": "Tag plus digest, so the image cannot change under the tag" },
+            "retention": { "type": "string", "pattern": "^[1-9][0-9]*h$", "description": "Hours, as long as the logs; 0 would keep the traces for ever" }
+          }
+        },
+        "persistence": {
+          "type": "object",
+          "properties": {
+            "enabled": { "const": true, "description": "Without a claim every restart loses the traces" },
+            "size": { "$ref": "#/definitions/quantity" }
           }
         }
       }

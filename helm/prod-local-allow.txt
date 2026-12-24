@@ -3,6 +3,8 @@
 fluent-bit.config.service Fluent Bit's HTTP server listens on all interfaces of its own Pod (HTTP_Listen 0.0.0.0), for the health and metrics endpoints
 prometheus.scrapeConfigs.prometheus.static_configs[0].targets[0] Prometheus scrapes its own metrics through the loopback address of its own Pod (localhost:9090)
 loki.loki.commonConfig.compactor_grpc_address the single-binary Loki is its own compactor: the call stays inside the process's Pod (localhost:9095)
+tempo.config Tempo takes the services' traces on all interfaces of its own Pod (0.0.0.0:4318)
+tempo.tempo.receivers.otlp.protocols.http.endpoint the same listen address as a value of the subchart, which builds the port of the Service from it (subchart default)
 grafana.imageRenderer.env.HTTP_HOST the image renderer listens on all interfaces of its own Pod (subchart default; the renderer is off)
 grafana.sidecar.alerts.reloadURL the provisioning sidecar calls the Grafana container of the same Pod (subchart default)
 grafana.sidecar.dashboards.reloadURL the provisioning sidecar calls the Grafana container of the same Pod (subchart default)

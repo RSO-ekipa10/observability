@@ -1,7 +1,7 @@
 {
   "uid": "chance-red-overview",
   "title": "Chance / RED overview",
-  "description": "Rate, errors and duration of every service side by side (REQ-20), from the services' metrics (GET /metrics on port 9464) and the memory and CPU of their containers.",
+  "description": "Rate, errors and duration of every service side by side, from the services' metrics (GET /metrics on port 9464) and the memory and CPU of their containers.",
   "tags": [
     "chance",
     "metrics",
