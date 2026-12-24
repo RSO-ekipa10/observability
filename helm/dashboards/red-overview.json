@@ -524,6 +524,124 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 16,
+      "type": "row",
+      "title": "Request objective: 99 % of the requests through the gateway answered within 1 s without a 5xx",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Good requests, last 6 hours",
+      "description": "The objective is 99 % over 30 days, which is not measured. Empty without traffic, and until Traefik has a latency bucket at 1 s.",
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 6,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "instant": true,
+          "expr": "(sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\", code!~\"5..\"}[6h])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\"}[6h]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~\"web|websecure\"}[6h]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0.99
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background"
+      }
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Error budget: burn rate",
+      "description": "1 spends the budget exactly. Alerts: above 14.4 over 1 h and 5 min, above 6 over 6 h and 30 min. Empty without traffic, and until Traefik has a latency bucket at 1 s.",
+      "gridPos": {
+        "x": 6,
+        "y": 39,
+        "w": 18,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\", code!~\"5..\"}[1h])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\"}[1h]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~\"web|websecure\"}[1h]))) / 0.01",
+          "legendFormat": "over 1h"
+        },
+        {
+          "refId": "B",
+          "expr": "(1 - (sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\", code!~\"5..\"}[6h])) or 0 * sum(rate(traefik_entrypoint_request_duration_seconds_bucket{entrypoint=~\"web|websecure\", le=\"1.0\"}[6h]))) / sum(rate(traefik_entrypoint_request_duration_seconds_count{entrypoint=~\"web|websecure\"}[6h]))) / 0.01",
+          "legendFormat": "over 6h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 1,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 6
+              },
+              {
+                "color": "red",
+                "value": 14.4
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
     }
   ]
 }

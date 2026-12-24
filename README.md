@@ -15,7 +15,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
-| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The eight alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The ten alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 17 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
@@ -130,7 +130,7 @@ What the stack does with them:
 
 ## Alerts
 
-Grafana's unified alerting evaluates eight provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
+Grafana's unified alerting evaluates ten provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
 
 | Rule | Query | Fires when |
 |---|---|---|
@@ -145,7 +145,7 @@ dependency. The rule watches `{namespace="prod"}` only: Grafana's own lines are 
 its label `service: payments` names the owner of the event, not the service that logged the line. The matching lines are also the last
 panel of the dashboard `Chance / Logs`, without waiting for the rule.
 
-Six more rules watch the broker, GraphQL and the creation of tenants (all Prometheus):
+Six more rules watch the broker, GraphQL and the creation of tenants, and two the request objective below (all Prometheus):
 
 | Rule | Fires when | What it means, and what to look at first |
 |---|---|---|
@@ -167,11 +167,35 @@ add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVAB
 Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
 in any values file.
 
+## Request objective
+
+**99 % of the requests through the gateway succeed within one second, over 30 days.** A request is good when Traefik answered
+it with a status below 500 and in at most 1 s; a 4xx is the caller's mistake, not a failure. Measured on the entry points
+`web` and `websecure`, from Traefik's `traefik_entrypoint_request_duration_seconds` (its `_count` for all requests, the
+bucket `le="1.0"` without the 5xx codes for the good ones).
+
+**The 30-day figure is not measured**: Prometheus keeps three days. What is watched is the burn rate, the share of requests
+that are not good divided by the allowed 1 %: at 1 the budget lasts exactly the 30 days.
+
+| Alert | Burn rate above | Over | Severity |
+|---|---|---|---|
+| **The error budget is burning fast** | 14.4 | 1 hour and 5 minutes | critical |
+| **The error budget is burning** | 6 | 6 hours and 30 minutes | warning |
+
+The rates count requests, not time, so hours with the cluster off do not dilute them. Without traffic there is no alert, nor
+with fewer than 100 requests in the long window. A gateway that is down counts no request and is not seen here. The row at
+the bottom of `RED overview` shows the good requests of the last 6 hours and the burn rate.
+
+**Needs a bucket at 1 s.** Traefik's default buckets are 0.1, 0.3, 1.2 and 5 s. The gateway has to set
+`metrics.prometheus.buckets: "0.1,0.3,1,1.2,5"` in its Traefik values; until then the two panels stay empty and the two
+alerts stay quiet. (Traefik writes `le="1"`, which Prometheus 3 stores as `le="1.0"`.) Set it before the first
+deploy: on a Traefik that already has traffic, the older requests count as slow and the alerts fire for up to half an hour.
+
 ## Run locally
 
 ```bash
 docker compose up -d                      # Grafana http://localhost:3000 (no login, this machine only), Prometheus :9090, Loki :3100
-DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error and GraphQL alerts fire within minutes
+DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error, GraphQL and budget alerts fire within minutes
 docker compose down -v                    # stops everything and deletes the stored logs and metrics
 ```
 

@@ -9,6 +9,8 @@ The traffic is random: DEMO_RATE requests a second over two tenants and four rou
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
 For the saturation row it also serves the event-loop lag, the database pool gauges, GraphQL errors by code and the
 broker's series, with made-up values.
+The same requests are counted as the gateway's Traefik counts them, with a latency bucket at 1 s, for the request
+objective.
 Standard library only.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,6 +29,7 @@ RATE = float(os.environ.get("DEMO_RATE", "8"))
 FAILED_EVERY = float(os.environ.get("DEMO_WITHDRAWAL_FAILED_EVERY", "90"))
 
 BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]  # prom-client's default buckets
+EDGE_BUCKETS = [0.1, 0.3, 1, 1.2, 5]  # the gateway's Traefik, with the bucket the request objective needs
 TENANTS = ["tenant-a", "tenant-b"]
 # method, route template, median seconds
 ROUTES = [
@@ -39,6 +42,7 @@ ROUTES = [
 lock = threading.Lock()
 requests = {}  # (method, route, status_code, tenant) -> count
 durations = {}  # (method, route, status_code) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
+edge = {}  # (code, method) -> like durations
 graphql_errors = {"bad_user_input": 0, "internal_error": 0}  # code -> count; both exist from the start
 
 
@@ -56,12 +60,25 @@ def observe(method, route, status, tenant, seconds):
     with lock:
         key = (method, route, status, tenant)
         requests[key] = requests.get(key, 0) + 1
-        s = durations.setdefault((method, route, status), {"n": 0, "sum": 0.0, "buckets": [0] * len(BUCKETS)})
-        s["n"] += 1
-        s["sum"] += seconds
-        for i, upper in enumerate(BUCKETS):
-            if seconds <= upper:
-                s["buckets"][i] += 1
+        add(durations, (method, route, status), BUCKETS, seconds)
+        add(edge, (status, method), EDGE_BUCKETS, seconds)
+
+
+def add(histogram, key, bounds, seconds):
+    s = histogram.setdefault(key, {"n": 0, "sum": 0.0, "buckets": [0] * len(bounds)})
+    s["n"] += 1
+    s["sum"] += seconds
+    for i, upper in enumerate(bounds):
+        if seconds <= upper:
+            s["buckets"][i] += 1
+
+
+def histogram_lines(name, lab, bounds, s):
+    out = ['%s_bucket{%s,le="%s"} %d' % (name, lab, upper, n) for upper, n in zip(bounds, s["buckets"])]
+    out.append('%s_bucket{%s,le="+Inf"} %d' % (name, lab, s["n"]))
+    out.append("%s_sum{%s} %.6f" % (name, lab, s["sum"]))
+    out.append("%s_count{%s} %d" % (name, lab, s["n"]))
+    return out
 
 
 def render_metrics():
@@ -71,12 +88,13 @@ def render_metrics():
             out.append('http_requests_total{%s,tenant="%s"} %d' % (labels((method, route, status)), tenant, n))
         out.append("# TYPE http_request_duration_seconds histogram")
         for key, s in sorted(durations.items()):
-            lab = labels(key)
-            for upper, n in zip(BUCKETS, s["buckets"]):
-                out.append('http_request_duration_seconds_bucket{%s,le="%s"} %d' % (lab, upper, n))
-            out.append('http_request_duration_seconds_bucket{%s,le="+Inf"} %d' % (lab, s["n"]))
-            out.append("http_request_duration_seconds_sum{%s} %.6f" % (lab, s["sum"]))
-            out.append("http_request_duration_seconds_count{%s} %d" % (lab, s["n"]))
+            out += histogram_lines("http_request_duration_seconds", labels(key), BUCKETS, s)
+        out.append("# TYPE traefik_entrypoint_requests_total counter")
+        out.append("# TYPE traefik_entrypoint_request_duration_seconds histogram")
+        for (code, method), s in sorted(edge.items()):
+            lab = 'code="%s",entrypoint="websecure",method="%s",protocol="http"' % (code, method)
+            out.append("traefik_entrypoint_requests_total{%s} %d" % (lab, s["n"]))
+            out += histogram_lines("traefik_entrypoint_request_duration_seconds", lab, EDGE_BUCKETS, s)
         out.append("# TYPE graphql_errors_total counter")
         out += ['graphql_errors_total{code="%s"} %d' % item for item in sorted(graphql_errors.items())]
     out += saturation_metrics()
