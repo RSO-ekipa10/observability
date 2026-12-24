@@ -110,6 +110,9 @@ What the stack does with them:
   not a label**: it is searched in the line (`|= "<id>"`). Rule of thumb: a label gets a handful of values.
 - **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, `tenant`) plus `service` (the Pod's chart name, set by
   the scrape job), `namespace` and `pod`. Queries group by `service`.
+- **Traefik and Keycloak** do not use the two names above. The bottom row of `RED overview` reads `traefik_entrypoint_requests_total`
+  and `traefik_entrypoint_request_duration_seconds` (the edge) and `http_server_requests_seconds_count` (the identity service). The
+  row ignores the `Service` and `Tenant` pickers, and the error-rate alert does not cover these two.
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
 
@@ -223,4 +226,6 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
    harmless, noted so nobody searches for what they are for.
 5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
 6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-7. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
+7. **The bottom row of `RED overview`** (Traefik, Keycloak) has not been checked against a scrape in a cluster; look at it at the
+   first deploy.
+8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs and metrics that live three days.
