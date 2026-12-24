@@ -1,7 +1,7 @@
 {
   "uid": "chance-red-service",
   "title": "Chance / RED of one service",
-  "description": "Rate, errors and duration of one service (REQ-20) by route, status and tenant. Pick the service, then filter by tenant and route.",
+  "description": "Rate, errors and duration of one service (REQ-20) by route, status and tenant. Pick the service, then filter by tenant and route. The duration panels ignore the tenant.",
   "tags": [
     "chance",
     "metrics",
@@ -175,6 +175,7 @@
       "id": 3,
       "type": "stat",
       "title": "Duration, 95th percentile",
+      "description": "Covers all tenants: durations have no tenant label.",
       "gridPos": {
         "x": 16,
         "y": 0,
@@ -188,7 +189,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", tenant=~\"$tenant\", route=~\"$route\"}[$__rate_interval])))"
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", route=~\"$route\"}[$__rate_interval])))"
         }
       ],
       "fieldConfig": {
@@ -299,6 +300,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Duration: p50, p95 and p99",
+      "description": "Covers all tenants: durations have no tenant label.",
       "gridPos": {
         "x": 12,
         "y": 12,
@@ -312,17 +314,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", tenant=~\"$tenant\", route=~\"$route\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", route=~\"$route\"}[$__rate_interval])))",
           "legendFormat": "p50"
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", tenant=~\"$tenant\", route=~\"$route\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", route=~\"$route\"}[$__rate_interval])))",
           "legendFormat": "p95"
         },
         {
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", tenant=~\"$tenant\", route=~\"$route\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"$service\", route=~\"$route\"}[$__rate_interval])))",
           "legendFormat": "p99"
         }
       ],
@@ -341,6 +343,7 @@
       "id": 8,
       "type": "table",
       "title": "Slowest routes: 95th percentile over the selected time range",
+      "description": "Covers all tenants: durations have no tenant label.",
       "gridPos": {
         "x": 0,
         "y": 20,
@@ -356,7 +359,7 @@
           "refId": "A",
           "instant": true,
           "format": "table",
-          "expr": "topk(10, histogram_quantile(0.95, sum by (le, method, route) (rate(http_request_duration_seconds_bucket{service=\"$service\", tenant=~\"$tenant\", route=~\"$route\"}[$__range]))))"
+          "expr": "topk(10, histogram_quantile(0.95, sum by (le, method, route) (rate(http_request_duration_seconds_bucket{service=\"$service\", route=~\"$route\"}[$__range]))))"
         }
       ],
       "fieldConfig": {

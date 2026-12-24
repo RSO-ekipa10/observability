@@ -80,7 +80,7 @@ kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localh
 Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
 `observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
 -o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
-folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route) and
+folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route; durations cover all tenants) and
 `Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus and Loki can also be reached the same way
 (`svc/prometheus-server` 9090:80, `svc/loki` 3100) for a raw query.
 
@@ -91,7 +91,7 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit.
 | What | Convention |
 |---|---|
 | Logs | One JSON object per line on **stdout** (pino): `level`, `time`, `msg`, **`service`**, **`tenantId`** (where there is one), **`correlationId`**. A line that is not JSON (a stack trace) is kept as text. Nothing is written to a file |
-| Metrics | `GET /metrics` on **`METRICS_PORT` 9464**: prom-client 15 defaults plus `http_requests_total` (counter) and `http_request_duration_seconds` (histogram), labels `{method, route, status_code, tenant}` |
+| Metrics | `GET /metrics` on **`METRICS_PORT` 9464**: prom-client 15 defaults plus `http_requests_total` (counter) and `http_request_duration_seconds` (histogram), labels `{method, route, status_code}`; the counter also has `tenant` |
 | Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
 | Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics` |
 
@@ -108,13 +108,15 @@ What the stack does with them:
 - **Loki labels** (few and stable, because Loki indexes labels only): `namespace`, `app` (the Pod's `app.kubernetes.io/name`, the
   chart name), `tenant` (the JSON field `tenantId`; a line without one has no `tenant` label) and `job`. **`correlationId` is
   not a label**: it is searched in the line (`|= "<id>"`). Rule of thumb: a label gets a handful of values.
-- **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, `tenant`) plus `service` (the Pod's chart name, set by
+- **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, and on the counter `tenant`) plus `service` (the Pod's chart name, set by
   the scrape job), `namespace` and `pod`. Queries group by `service`.
 - **Traefik and Keycloak** do not use the two names above. The bottom row of `RED overview` reads `traefik_entrypoint_requests_total`
   and `traefik_entrypoint_request_duration_seconds` (the edge) and `http_server_requests_seconds_count` (the identity service). The
   row ignores the `Service` and `Tenant` pickers, and the error-rate alert does not cover these two.
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
+  The histogram goes without `tenant`, because each tenant would repeat all of its buckets; durations are read per route for
+  all tenants. (A service that still sends the label is summed the same way.)
 
 ## Alerts
 

@@ -3,7 +3,7 @@
 Logs: one JSON object per line on stdout (pino style): level (30 info, 40 warn, 50 error), time in epoch milliseconds,
 service, msg, and tenantId and correlationId where a request has them.
 Metrics: GET /metrics on METRICS_PORT, http_requests_total and http_request_duration_seconds with the labels method,
-route, status_code and tenant.
+route and status_code, the counter also with tenant.
 
 The traffic is random: DEMO_RATE requests a second over two tenants and four routes, DEMO_ERROR_RATE of them answered
 with 500, POST /v1/orders with a slow tail. Every DEMO_WITHDRAWAL_FAILED_EVERY seconds a WithdrawalFailed line is logged.
@@ -35,8 +35,8 @@ ROUTES = [
 ]
 
 lock = threading.Lock()
-# key (method, route, status_code, tenant) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
-series = {}
+requests = {}  # (method, route, status_code, tenant) -> count
+durations = {}  # (method, route, status_code) -> {"n": requests, "sum": seconds, "buckets": cumulative counts}
 
 
 def log(level, msg, tenant=None, correlation_id=None, **fields):
@@ -49,9 +49,11 @@ def log(level, msg, tenant=None, correlation_id=None, **fields):
     print(json.dumps(line, separators=(",", ":")), flush=True)
 
 
-def observe(key, seconds):
+def observe(method, route, status, tenant, seconds):
     with lock:
-        s = series.setdefault(key, {"n": 0, "sum": 0.0, "buckets": [0] * len(BUCKETS)})
+        key = (method, route, status, tenant)
+        requests[key] = requests.get(key, 0) + 1
+        s = durations.setdefault((method, route, status), {"n": 0, "sum": 0.0, "buckets": [0] * len(BUCKETS)})
         s["n"] += 1
         s["sum"] += seconds
         for i, upper in enumerate(BUCKETS):
@@ -62,11 +64,10 @@ def observe(key, seconds):
 def render_metrics():
     out = ["# TYPE http_requests_total counter"]
     with lock:
-        items = sorted(series.items())
-        for key, s in items:
-            out.append("http_requests_total{%s} %d" % (labels(key), s["n"]))
+        for (method, route, status, tenant), n in sorted(requests.items()):
+            out.append('http_requests_total{%s,tenant="%s"} %d' % (labels((method, route, status)), tenant, n))
         out.append("# TYPE http_request_duration_seconds histogram")
-        for key, s in items:
+        for key, s in sorted(durations.items()):
             lab = labels(key)
             for upper, n in zip(BUCKETS, s["buckets"]):
                 out.append('http_request_duration_seconds_bucket{%s,le="%s"} %d' % (lab, upper, n))
@@ -77,8 +78,8 @@ def render_metrics():
 
 
 def labels(key):
-    method, route, status, tenant = key
-    return 'method="%s",route="%s",status_code="%s",tenant="%s"' % (method, route, status, tenant)
+    method, route, status = key
+    return 'method="%s",route="%s",status_code="%s"' % (method, route, status)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -111,7 +112,7 @@ def request_loop():
             status = 500
         else:
             status = 404 if random.random() < 0.01 else 200
-        observe((method, route, str(status), tenant), seconds)
+        observe(method, route, str(status), tenant, seconds)
 
         detail = {"method": method, "route": route, "statusCode": status, "responseTime": round(seconds * 1000)}
         if status >= 500:
