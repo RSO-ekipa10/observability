@@ -183,7 +183,11 @@ loki:
     image:
       tag: 3.7.9
       digest: sha256:0db216b630ae1f348a1584c67f3cead8b4c1fc839169a39501db664744158e28
-    commonConfig: { replication_factor: 1 }
+    commonConfig:
+      replication_factor: 1
+      # The chart points this at the Service loki:9095, so Loki's call to itself would leave the Pod, and the
+      # NetworkPolicy of Loki admits port 3100 only. The single binary is its own compactor, so it calls its own Pod.
+      compactor_grpc_address: localhost:9095
     storage: { type: filesystem }
     schemaConfig:
       configs:
