@@ -1,8 +1,8 @@
-# Local copy of the four components plus a demo service that behaves like a Chance service: JSON lines on stdout with
-# tenantId and correlationId, GET /metrics on 9464. Image pins and memory limits are the chart's.
+# Local copy of the five components plus a demo service that behaves like a Chance service: JSON lines on stdout with
+# tenantId, correlationId and trace_id, GET /metrics on 9464, traces over OTLP. Image pins and memory limits are the chart's.
 #
-#   docker compose up -d     Grafana :3000 (no login), Prometheus :9090, Loki :3100, bound to 127.0.0.1 only
-#   docker compose down -v   also removes the stored logs and metrics
+#   docker compose up -d     Grafana :3000 (no login), Prometheus :9090, Loki :3100, Tempo :3200, bound to 127.0.0.1 only
+#   docker compose down -v   also removes the stored logs, metrics and traces
 #
 # Logs reach Fluent Bit through Docker's fluentd logging driver here; on a cluster it tails the container files.
 # Grafana mounts the chart's dashboards and alert rules.
@@ -14,6 +14,7 @@ name: observability
 volumes:
   prometheus-data:
   loki-data:
+  tempo-data:
 
 services:
   demo-service:
@@ -26,6 +27,7 @@ services:
       DEMO_RATE: "8" # requests per second over all tenants
       DEMO_ERROR_RATE: "${DEMO_ERROR_RATE:-0.02}" # share of 500s; 0.3 trips the error-rate alert
       DEMO_WITHDRAWAL_FAILED_EVERY: "90" # seconds between WithdrawalFailed lines, 0 = never
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318 # without it the demo sends no traces
     ports:
       - "127.0.0.1:9464:9464"
     logging:
@@ -58,6 +60,19 @@ services:
     ports:
       - "127.0.0.1:3100:3100"
 
+  tempo:
+    image: docker.io/grafana/tempo:3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731
+    mem_limit: 512m
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    environment:
+      GOMEMLIMIT: 435MiB # 85 % of the limit, as in the chart
+    volumes:
+      - tempo-data:/var/tempo
+      - ./demo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+    ports:
+      - "127.0.0.1:3200:3200"
+      - "127.0.0.1:4318:4318" # for a real service on this machine
+
   prometheus:
     image: quay.io/prometheus/prometheus:v3.16.0@sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
     mem_limit: 384m
@@ -79,6 +94,7 @@ services:
     depends_on:
       - prometheus
       - loki
+      - tempo
     ports:
       - "127.0.0.1:3000:3000"
     volumes:

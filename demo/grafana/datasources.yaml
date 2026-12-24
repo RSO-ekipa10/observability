@@ -1,4 +1,4 @@
-# The two datasources of grafana.datasources in helm/values.yaml, addressed by compose service name.
+# The three datasources of grafana.datasources in helm/values.yaml, addressed by compose service name.
 apiVersion: 1
 datasources:
   - name: Loki
@@ -9,6 +9,24 @@ datasources:
     url: http://loki:3100
     jsonData:
       maxLines: 1000
+      derivedFields:
+        - name: Trace
+          matcherRegex: '"trace_id":"([0-9a-f]{32})"'
+          url: $${__value.raw}
+          datasourceUid: tempo
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    editable: false
+    url: http://tempo:3200
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m
+        customQuery: true
+        query: '{namespace="prod"} |= "$${__trace.traceId}"'
   - name: Prometheus
     type: prometheus
     uid: prometheus

@@ -17,7 +17,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The ten alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the five NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
-| [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
+| [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same five components for a local run, with a demo service that makes logs, metrics and traces |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
@@ -209,14 +209,14 @@ deploy: on a Traefik that already has traffic, the older requests count as slow 
 ## Run locally
 
 ```bash
-docker compose up -d                      # Grafana http://localhost:3000 (no login, this machine only), Prometheus :9090, Loki :3100
+docker compose up -d                      # Grafana http://localhost:3000 (no login, this machine only), Prometheus :9090, Loki :3100, Tempo :3200
 DEMO_ERROR_RATE=0.3 docker compose up -d  # 30 % of the demo's requests fail: the error, GraphQL and budget alerts fire within minutes
-docker compose down -v                    # stops everything and deletes the stored logs and metrics
+docker compose down -v                    # stops everything and deletes the stored logs, metrics and traces
 ```
 
-The four images are the pins of the chart (tag and digest) with the chart's memory limits. The demo service
+The five images are the pins of the chart (tag and digest) with the chart's memory limits. The demo service
 ([`demo/service/server.py`](demo/service/server.py), Python standard library, nothing to build) stands in for a Chance service: it
-writes JSON lines with `tenantId` and `correlationId`, serves `/metrics` with the two agreed metric names, has two tenants and four
+writes JSON lines with `tenantId`, `correlationId` and `trace_id`, serves `/metrics` with the two agreed metric names, sends a trace of two spans for every request, has two tenants and four
 routes, made-up values for the saturation row, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so the alerts for errors and withdrawals can be seen firing.
 Its stdout reaches Fluent Bit through Docker's `fluentd` logging driver (the cluster tails files instead; the labels are built the
 same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and alert rules of the chart (`helm/dashboards`,
@@ -225,7 +225,8 @@ same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and aler
 **A real service instead of the demo.** Start it with its own compose file and add `logging: {driver: fluentd, options:
 {fluentd-address: "127.0.0.1:24224", fluentd-async: "true", tag: chance}}` to its service, uncomment the second target in
 [`demo/prometheus.yml`](demo/prometheus.yml) (`host.docker.internal:9464`, with the chart name as `service`) and stop `demo-service`.
-The `service` field of its log lines becomes the label `app`.
+The `service` field of its log lines becomes the label `app`. For its traces set `OTEL_EXPORTER_OTLP_ENDPOINT` to `http://127.0.0.1:4318`,
+or to `http://host.docker.internal:4318` when it runs in a container (Docker Desktop).
 
 **Try the cluster's Fluent Bit labels against a Loki.** `scripts/cluster-chain-check.py` turns the rendered Fluent Bit ConfigMap into a configuration
 without Kubernetes: `helm template observability helm -f helm/values-dev.yaml --show-only charts/fluent-bit/templates/configmap.yaml | python3 scripts/cluster-chain-check.py [loki-host] > fluent-bit.conf`.

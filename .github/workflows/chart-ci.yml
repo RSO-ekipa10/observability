@@ -128,7 +128,7 @@ jobs:
           for dashboard in helm/dashboards/*.json; do
             jq empty "$dashboard" && echo "ok $dashboard"
           done
-          for config in compose.yaml demo/loki.yaml demo/prometheus.yml demo/grafana/alerting.yaml helm/alerting/rules.yaml; do
+          for config in compose.yaml demo/loki.yaml demo/tempo.yaml demo/prometheus.yml demo/grafana/alerting.yaml demo/grafana/datasources.yaml helm/alerting/rules.yaml; do
             ruby -ryaml -e 'YAML.load_file(ARGV.first)' "$config" && echo "ok $config"
           done
 
