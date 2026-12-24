@@ -16,6 +16,10 @@
     "quantity": {
       "type": "string",
       "pattern": "^[0-9]+(Mi|Gi)$"
+    },
+    "adminFile": {
+      "type": "string",
+      "pattern": "^\\$__file\\{/etc/secrets/admin/[a-z-]+\\}$"
     }
   },
   "properties": {
@@ -48,16 +52,26 @@
     },
     "grafana": {
       "type": "object",
-      "description": "There is no adminPassword: the admin login is read from the Secret named in admin.existingSecret",
-      "required": ["admin"],
+      "description": "There is no adminPassword: the admin login is read from the files of the mounted Secret observability-env",
+      "required": ["env", "extraSecretMounts"],
       "not": { "required": ["adminPassword"] },
       "properties": {
         "fullnameOverride": { "const": "grafana", "description": "Keeps the Service grafana:80 that the smoke test calls" },
-        "admin": {
+        "env": {
           "type": "object",
-          "required": ["existingSecret"],
+          "required": ["GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"],
+          "not": { "required": ["GF_SECURITY_ADMIN_PASSWORD__FILE"] },
           "properties": {
-            "existingSecret": { "type": "string", "minLength": 1, "description": "Created by the pipeline (observability-env)" }
+            "GF_SECURITY_ADMIN_USER": { "$ref": "#/definitions/adminFile" },
+            "GF_SECURITY_ADMIN_PASSWORD": { "$ref": "#/definitions/adminFile" }
+          }
+        },
+        "extraSecretMounts": {
+          "type": "array",
+          "contains": {
+            "type": "object",
+            "required": ["secretName", "mountPath"],
+            "properties": { "secretName": { "const": "observability-env" }, "mountPath": { "const": "/etc/secrets/admin" } }
           }
         },
         "service": { "$ref": "#/definitions/clusterIP" },

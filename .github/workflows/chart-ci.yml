@@ -147,9 +147,11 @@ jobs:
           credentials_from_pipeline() {
             # Grafana's admin password comes from the Secret the pipeline creates, the chart renders no Secret of its own
             absent '^kind: Secret' "the chart renders a Secret; credentials come from the pipeline's Secret"
-            # the optional SMTP refs are secretKeyRefs too, so look at the admin password variable itself
-            if ! grep -A3 'GF_SECURITY_ADMIN_PASSWORD' "$manifest" | grep -q 'observability-env'; then
-              die "Grafana does not read its admin password from the Secret observability-env"
+            # only the path may be in the environment, and the path must be the mounted Secret's
+            present 'value: "?\$__file\{/etc/secrets/admin/admin-password\}"?$' "Grafana does not read its admin password from the mounted file"
+            present 'secretName: "?observability-env"?$' "the Secret observability-env is not mounted"
+            if grep -A2 -E 'name: "?GF_SECURITY_ADMIN_' "$manifest" | grep -q 'secretKeyRef'; then
+              die "Grafana takes its admin login into the environment"
             fi
           }
           four_components() {

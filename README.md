@@ -18,7 +18,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The eight alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the three NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same four components for a local run, with a demo service that makes logs and metrics |
-| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 16 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
+| [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 17 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
 
 | Component | Chart (repository) | App version | Image (pinned by tag and digest in `values.yaml`) |
@@ -78,7 +78,8 @@ kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localh
 ```
 
 Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
-`observability-env`, never prints it, and no file here holds it). To read it back: `kubectl get secret observability-env -n monitoring
+`observability-env`, never prints it, and no file here holds it). Grafana reads it from that Secret, mounted as a file, when it
+starts, so after a change of the Secret restart it (`kubectl rollout restart deployment/grafana -n monitoring`). To read it back: `kubectl get secret observability-env -n monitoring
 -o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default) and `Loki` are provisioned. The dashboards are in the
 folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route; durations cover all tenants) and
 `Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus and Loki can also be reached the same way
@@ -216,7 +217,7 @@ is done after the first deploy and written into this section (what was measured,
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
 [`ci-cd.yml`](.github/workflows/ci-cd.yml) with `build-image: false` and `namespace: monitoring`. It runs the chart checks on every pull
 request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the four charts pinned and vendored, strict lint, the renders
-against the Kubernetes schemas, the 16 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
+against the Kubernetes schemas, the 17 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
 no Secret in the render, exactly four workloads). A push to `main` starts the pipeline only after these passed.
 The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
 with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
