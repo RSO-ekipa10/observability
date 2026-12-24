@@ -95,6 +95,15 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit.
 | Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
 | Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics` |
 
+The row **Saturation** of `RED of one service` reads these as well. A panel stays empty while nothing serves its series.
+
+| Series | Served by | Panel |
+|---|---|---|
+| `nats_consumer_num_pending`, `_num_ack_pending`, `_num_redelivered` | the exporter in the broker's Pod; a durable consumer's name starts with its service's name, which the panel filters by | JetStream backlog per durable consumer |
+| `nodejs_eventloop_lag_p99_seconds` | prom-client's default metrics | Event-loop lag, 99th percentile |
+| `db_pool_connections{state="total"\|"idle"}`, `db_pool_waiting_clients` | the services' shared metrics module, in the services that have a database | Database pool: in use and waiting |
+| `graphql_errors_total{code}` | a GraphQL service; no service serves it yet | GraphQL errors per second by code |
+
 What the stack does with them:
 
 - **Which logs**: Fluent Bit reads the Pods of the namespaces `prod`, `gateway` and `monitoring`. In `gateway`, Traefik writes its
@@ -154,7 +163,7 @@ docker compose down -v                    # stops everything and deletes the sto
 The four images are the pins of the chart (tag and digest) with the chart's memory limits. The demo service
 ([`demo/service/server.py`](demo/service/server.py), Python standard library, nothing to build) stands in for a Chance service: it
 writes JSON lines with `tenantId` and `correlationId`, serves `/metrics` with the two agreed metric names, has two tenants and four
-routes, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so both alerts can be seen firing.
+routes, made-up values for the saturation row, a slow tail on `POST /v1/orders`, and logs a `WithdrawalFailed` line every 90 seconds, so both alerts can be seen firing.
 Its stdout reaches Fluent Bit through Docker's `fluentd` logging driver (the cluster tails files instead; the labels are built the
 same way) and Fluent Bit ships it to Loki. Grafana loads the dashboards and alert rules of the chart (`helm/dashboards`,
 `helm/alerting`), so what the demo shows is what the cluster gets.
