@@ -109,6 +109,11 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit. Only for trac
 | Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
 | Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics`. In the other direction only the namespace `prod` may send to Tempo, and only to port 4318; a service whose own policy limits egress has to allow the namespace `monitoring` on that port |
 
+**Who serves metrics.** All eight application services: audit, market-data, market-maker, markets, payment-provider, payments, tenants and
+trading. Each has the port, the annotations and the rule for `monitoring` in its chart, and counters of its own that its README lists.
+Requests that Fastify itself refuses, before any route sees them (`400`, `414`), are counted by markets, trading, market-data and
+market-maker only.
+
 The row **Saturation** of `RED of one service` reads these as well. A panel stays empty while nothing serves its series.
 
 | Series | Served by | Panel |
@@ -116,7 +121,7 @@ The row **Saturation** of `RED of one service` reads these as well. A panel stay
 | `nats_consumer_num_pending`, `_num_ack_pending`, `_num_redelivered` | the exporter in the broker's Pod; a durable consumer's name starts with its service's name, which the panel filters by | JetStream backlog per durable consumer |
 | `nodejs_eventloop_lag_p99_seconds` | prom-client's default metrics | Event-loop lag, 99th percentile |
 | `db_pool_connections{state="total"\|"idle"}`, `db_pool_waiting_clients` | the services' shared metrics module, in the services that have a database | Database pool: in use and waiting |
-| `graphql_errors_total{code}` | a GraphQL service; no service serves it yet | GraphQL errors per second by code |
+| `graphql_errors_total{code}` | market-data, every code from 0 on | GraphQL errors per second by code |
 
 What the stack does with them:
 
@@ -167,7 +172,7 @@ Six more rules watch the broker, GraphQL and the creation of tenants, and two th
 | **The broker is down** | the exporter's `nats_server_total_streams` is missing or its scrape fails (`up` is 0) for 2 minutes | events wait in the services' outboxes: the broker's Pod, then its log lines. It also fires while no broker is deployed |
 | **JetStream storage is filling up** | the streams hold more than 80 % of the storage limit for 5 minutes | at the limit every publish is refused: which stream is large, and its `max_age` |
 | **A consumer backlog keeps growing** | a durable consumer has more than 10 messages pending and the number rises (`deriv` over 10 minutes), for 10 minutes | a handler is too slow or keeps failing: redelivered messages, then that service's log lines |
-| **GraphQL answers internal errors** | `graphql_errors_total{code="internal_error"}` grew in the last 5 minutes | a bug or a failing dependency: the correlation id in `Chance / Logs`. Quiet while no service serves the series |
+| **GraphQL answers internal errors** | `graphql_errors_total{code="internal_error"}` grew in the last 5 minutes | a bug or a failing dependency: the correlation id in `Chance / Logs`, in the log lines of market-data |
 | **Many tenants are being created** | more than 10 in an hour | for the platform admin: who creates them (log lines of tenants); creation can be paused |
 | **Many tenant creations are refused** | more than 20 refusals in an hour | the label `reason` of `tenant_creation_refused_total`: a script trying, or a limit set too low |
 
