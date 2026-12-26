@@ -176,6 +176,9 @@ Six more rules watch the broker, GraphQL and the creation of tenants, and two th
 The queries are tried with `promtool` on made-up series on every pull request ([`scripts/alert-rules.py`](scripts/alert-rules.py),
 cases in [`scripts/alert-rules.test.yaml`](scripts/alert-rules.test.yaml)).
 
+Grafana reads the rules only when it starts. So after a change of `rules.yaml`, set `checksum/alerting` in `helm/values.yaml` to
+`sha256sum helm/alerting/rules.yaml`: the release then replaces the Pod. `chart-ci` fails while the two differ.
+
 **Contact point.** One e-mail contact point `chance-alerts` with the addresses of `alerting.emailAddresses` (a placeholder, not a secret)
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
