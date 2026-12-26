@@ -257,6 +257,52 @@ is done after the first deploy and written into this section (what was measured,
 6. **Write it here**: route, p95 and p99 before and after, the error share, the change, the commit. Until then this section is the
    method only and the optimization is not done.
 
+## Load test
+
+[`load/phases.js`](load/phases.js) is a [k6](https://grafana.com/docs/k6/latest/) script that uses the platform through the
+gateway the way people do: two tenants, mostly reads (market list, one market, portfolio, quote) and a few buys of 1 credit.
+It ramps up for a minute, holds for five and ramps down for one, and fails when more than 1 % of the requests fail or the
+95th percentile passes 500 ms. The summary also shows the duration of each route (tag `route`).
+
+**What it needs:**
+
+- the gateway and the services deployed;
+- two tenants, each with a trader and an open, funded market that closes after the run, with the market maker quoting;
+- a fresh access token of each trader. After signing in to the web app, it is what follows `Bearer` in the `Authorization`
+  header of its API requests (the browser's developer tools show it);
+- tokens that outlive the run. They are valid for 5 minutes and the run takes 7 and a half, so set the realm's access token
+  lifespan to 15 minutes for the run, then sign in and copy the tokens. With `kcadm.sh` as in the identity repository's README:
+  `update realms/chance -s accessTokenLifespan=900`, and `=300` again afterwards. The script stops before any load when a
+  token would expire too early.
+
+**Run it** (bash). The addresses and tokens are read from the environment only; `-e NAME` without a value hands the
+variable of your shell to the container, so no token is on the command line:
+
+```bash
+export BASE_URL=https://<public host>
+export TENANT_A_TOKEN TENANT_B_TOKEN           # read -rs TENANT_A_TOKEN takes a token without echoing it
+export TENANT_A_MARKET=<market id> TENANT_B_MARKET=<market id>
+docker run --rm -i -e BASE_URL -e TENANT_A_TOKEN -e TENANT_B_TOKEN -e TENANT_A_MARKET -e TENANT_B_MARKET \
+  -e VUS -e BUY_EVERY \
+  grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276 run - < load/phases.js
+```
+
+| Variable | Default | What |
+|---|---|---|
+| `VUS` | 10 | Virtual users at the peak, half in each tenant; at least 2 |
+| `BUY_EVERY` | 50 | One iteration in this many buys 1 credit; `0` buys nothing |
+
+**The rate limit shapes the load.** The gateway limits each client address, and all virtual users come from one:
+`/v1/trading` allows 10 requests a second (a burst of 20), the other API routes 50 (the gateway's `rateLimit` values).
+A user asks trading about once every 2 seconds, so 10 users make about 5 trading requests a second, half the limit. From
+about 20 users on, the run measures the gateway's 429 answers and not the services.
+
+The buys spend the traders' credits (with the defaults about 18 at most) and appear in the audit log like any trade. The
+run loads the one small node: choose a quiet time, watch the dashboards `RED overview` and `RED of one service`, and stop it
+if Pods restart again and again.
+
+The image is pinned by tag and digest; `docker buildx imagetools inspect grafana/k6:<tag>` shows the digest of another one.
+
 ## Deploy
 
 The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.github`, `service-ci-cd.yml`), called by
