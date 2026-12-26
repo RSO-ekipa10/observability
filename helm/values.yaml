@@ -21,8 +21,8 @@ grafana:
   rbac: { create: false }
   # ClusterIP without an Ingress: people open Grafana with kubectl port-forward (README, "Open Grafana").
   service: { type: ClusterIP, port: 80 }
-  # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the pipeline
-  # fills from the organization secret OBSERVABILITY_ENV. It is mounted as files that Grafana reads at start
+  # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the repository
+  # deployments fills from the organization secret OBSERVABILITY_ENV. It is mounted as files that Grafana reads at start
   # ($__file{}), so the password is in no environment variable. __FILE variables do not work with the distroless image.
   # No password in a values file; the schema refuses one.
   extraSecretMounts:

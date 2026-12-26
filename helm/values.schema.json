@@ -83,7 +83,7 @@
         "envRenderSecret": {
           "type": "object",
           "maxProperties": 0,
-          "description": "Anything set here is kept in the release history; secrets come from the pipeline's Secret instead"
+          "description": "Anything set here is kept in the release history; secrets come from the Secret observability-env instead"
         }
       }
     },

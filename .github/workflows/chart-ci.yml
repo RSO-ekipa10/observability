@@ -145,8 +145,8 @@ jobs:
             absent 'type: (LoadBalancer|NodePort)|nodePort:|hostPort:|hostNetwork: true|^kind: (Ingress|HTTPRoute)' "part of the stack is exposed outside the cluster"
           }
           credentials_from_pipeline() {
-            # Grafana's admin password comes from the Secret the pipeline creates, the chart renders no Secret of its own
-            absent '^kind: Secret' "the chart renders a Secret; credentials come from the pipeline's Secret"
+            # Grafana's admin password comes from a Secret made outside the chart, the chart renders no Secret of its own
+            absent '^kind: Secret' "the chart renders a Secret; credentials come from the Secret observability-env"
             # only the path may be in the environment, and the path must be the mounted Secret's
             present 'value: "?[$]__file\{/etc/secrets/admin/admin-password\}"?$' "Grafana does not read its admin password from the mounted file"
             present 'secretName: "?observability-env"?$' "the Secret observability-env is not mounted"

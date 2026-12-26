@@ -85,9 +85,9 @@ There is no Ingress and no public address: Grafana is a ClusterIP Service, opene
 kubectl port-forward -n monitoring svc/grafana 3000:80      # then http://localhost:3000
 ```
 
-Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the pipeline puts it into the Secret
-`observability-env`, never prints it, and no file here holds it). Grafana reads it from that Secret, mounted as a file, when it
-starts, so after a change of the Secret restart it (`kubectl rollout restart deployment/grafana -n monitoring`). To read it back: `kubectl get secret observability-env -n monitoring
+Log in as `admin` with the password from the organization secret `OBSERVABILITY_ENV` (the repository [`deployments`](https://github.com/RSO-ekipa10/deployments)
+puts it into the Secret `observability-env`, never prints it, and no file here holds it). Grafana reads it from that Secret, mounted as a file, when it
+starts, so after a change of the organization secret run *Actions > cluster > secrets* in `deployments`, which sets the Secret again and restarts it. To read it back: `kubectl get secret observability-env -n monitoring
 -o jsonpath='{.data.admin-password}'` (base64). The datasources `Prometheus` (the default), `Loki` and `Tempo` are provisioned. The dashboards are in the
 folder **Chance**: `RED overview` (all services side by side), `RED of one service` (pick a service, filter by tenant and route; durations cover all tenants) and
 `Logs` (filter by namespace, service and tenant, type a correlation id; the namespace `gateway` holds Traefik and the token proxy). Prometheus, Loki and Tempo can also be reached the same way
@@ -183,7 +183,7 @@ cases in [`scripts/alert-rules.test.yaml`](scripts/alert-rules.test.yaml)).
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
 Alerting > Alert rules (the compose demo shows both rules firing, see "Run locally"). **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
-add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (the pipeline turns them into keys of the
+add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (`deployments` turns them into keys of the
 Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
 in any values file.
 
@@ -264,21 +264,17 @@ The pipeline is the organization's shared workflow (ADR-051, `RSO-ekipa10/.githu
 request and push, and `chart-ci.yml` adds the check `chart-rules / test`: the five charts pinned and vendored, strict lint, the renders
 against the Kubernetes schemas, the 24 refusals of the values schema, the masking of the gateway's access log, valid provisioning files, and the rules of the stack (ClusterIP only,
 no Secret in the render, exactly five workloads). A push to `main` starts the pipeline only after these passed.
-The call passes `deploy: false`, so nothing is installed yet. With deploys on, a push to `main` also logs in to Azure
-with OIDC, creates the Secret `observability-env` from the organization secret `OBSERVABILITY_ENV`, installs the chart with Helm 4
-as release `observability` into `monitoring` with `values-prod.yaml`, runs `helm test` and rolls the release back when it fails
-(ADR-047, ADR-048). By hand, the deploy is what the workflow runs:
-`helm upgrade --install observability ./helm -n monitoring -f helm/values-prod.yaml --rollback-on-failure --wait --timeout 5m`,
-then `helm test observability -n monitoring --timeout 2m --logs`.
+A push to `main` then releases the commit: the pipeline writes it into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD applies the chart with `values-prod.yaml` to the namespace
+`monitoring` and runs the smoke test (ADR-048). A version that fails is taken back. To go back by hand, revert the release
+commit there, or run the pipeline here with the older commit.
 
-**Before the first deploy:**
+**Before the first release can run:**
 
-1. The namespace `monitoring` is created once by hand, and the organization secret `OBSERVABILITY_ENV` holds the lines `admin-user=admin` and
-   `admin-password=<a long random password>`. Without the Secret Grafana's Pod cannot start and the deploy rolls back.
-2. In the infrastructure repository: one line `observability = "production"` in `local.deploy_repositories` (the federated credential and the
-   Azure variables for this repository) and the `production` environment limited to `main`.
-3. The first pull of the Grafana image is large (about 2 GB on disk): on a small node the first rollout may outlast the 5 minutes of
-   `--timeout`. If it rolls back for that reason, start the Pod once to pull the image, or raise the timeout for the first run.
+1. The organization secret `OBSERVABILITY_ENV` holds the lines `admin-user=admin` and `admin-password=<a long random
+   password>`; `deployments` makes the Secret `observability-env` from it. Without the Secret Grafana's Pod cannot start.
+2. The first pull of the Grafana image is large (about 2 GB on disk): on a small node it may outlast the five minutes a
+   version gets. If the version is taken back for that reason, release it again by a manual run.
 
 ## Update a chart
 
