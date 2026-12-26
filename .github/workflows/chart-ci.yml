@@ -203,6 +203,10 @@ jobs:
             done
             present 'chance-withdrawal-failed' "the WithdrawalFailed alert rule is missing"
             present 'chance-error-rate' "the error-rate alert rule is missing"
+            # Grafana reads the rules only at start: this annotation replaces its Pod when they change
+            local checksum
+            checksum=$(sha256sum helm/alerting/rules.yaml | cut -d' ' -f1)
+            present "checksum/alerting: \"?$checksum\"?\$" "set checksum/alerting in helm/values.yaml to $checksum"
             present 'helm\.sh/hook"?:[[:space:]]*"?test' "the chart has no helm test hook (templates/tests/)"
           }
 
