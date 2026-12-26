@@ -222,6 +222,7 @@ def request_loop():
             log(30, "health check")  # no tenant, like a probe
         if time.time() >= next_failed:
             log(40, "WithdrawalFailed: payout declined, credits refunded", tenant, correlation_id,
+                service="payments",  # the alert rule reads only the lines of payments
                 event="WithdrawalFailed", withdrawalId=str(uuid.uuid4()))
             next_failed = time.time() + FAILED_EVERY
 

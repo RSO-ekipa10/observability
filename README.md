@@ -154,15 +154,12 @@ Grafana's unified alerting evaluates ten provisioned rules every minute ([`helm/
 
 | Rule | Query | Fires when |
 |---|---|---|
-| **WithdrawalFailed in the logs** | Loki: `sum(count_over_time({namespace="prod"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
+| **WithdrawalFailed in the logs** | Loki: `sum(count_over_time({namespace="prod", app="payments"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
 | **A service answers with errors** | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
 
-`WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. The first rule fires on any
-line of the namespace `prod` that names it, so it depends on a service logging the event's name or type at a level that is not
-filtered out (a consumer's info line carrying the event type is enough; a log level of `warn` would hide it), and a redelivered event fires it
-again. **Open**: payments should log one `warn` line naming `WithdrawalFailed` when it settles a failed payout, which removes that
-dependency. The rule watches `{namespace="prod"}` only: Grafana's own lines are in `monitoring`, so the alert cannot fire on itself, and
-its label `service: payments` names the owner of the event, not the service that logged the line. The matching lines are also the last
+`WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. When it settles such a payout it
+logs one `warn` line that starts with this name, and the first rule fires on it. Only the lines of payments count: trading reads the event too
+and names it in its logs at every start, when no payout has failed. The matching lines are also the last
 panel of the dashboard `Chance / Logs`, without waiting for the rule.
 
 Six more rules watch the broker, GraphQL and the creation of tenants, and two the request objective below (all Prometheus):

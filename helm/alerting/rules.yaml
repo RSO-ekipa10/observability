@@ -394,10 +394,9 @@ groups:
               conditions:
                 - evaluator: {type: gt, params: [6]}
 
-  # Logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. Any line
-  # in namespace prod that names the event fires the rule, so a service has to log the event's name or type at a level that
-  # is not filtered out (README, "Alerts"). Only prod is watched; Grafana logs to monitoring, so the rule cannot fire on
-  # its own output.
+  # Logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. payments
+  # writes one warn line with the name then. Only its lines count: the services that read the event name it when they start
+  # (README, "Alerts").
   - orgId: 1
     name: chance-logs
     folder: Chance
@@ -412,7 +411,7 @@ groups:
         execErrState: Error
         labels:
           severity: warning
-          # Owner of the event, which the notification policy groups by; not the service that logged the line.
+          # What the notification policy groups by.
           service: payments
         annotations:
           summary: A withdrawal failed (WithdrawalFailed in the logs of the last 5 minutes)
@@ -426,7 +425,7 @@ groups:
               datasource: {type: loki, uid: loki}
               editorMode: code
               queryType: instant
-              expr: sum(count_over_time({namespace="prod"} |= "WithdrawalFailed" [5m]))
+              expr: sum(count_over_time({namespace="prod", app="payments"} |= "WithdrawalFailed" [5m]))
           - refId: B
             datasourceUid: __expr__
             model:

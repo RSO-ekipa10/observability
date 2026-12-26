@@ -247,7 +247,7 @@
         {
           "refId": "A",
           "queryType": "range",
-          "expr": "{namespace=\"prod\"} |= \"WithdrawalFailed\""
+          "expr": "{namespace=\"prod\", app=\"payments\"} |= \"WithdrawalFailed\""
         }
       ],
       "options": {
