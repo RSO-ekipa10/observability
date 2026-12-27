@@ -5,7 +5,7 @@ try the queries Grafana runs: a rule fires when query A is above the threshold o
     python3 scripts/alert-rules.py <folder>
     promtool test rules <folder>/alert-rules.test.yaml
 
-The folder gets rules.json and a copy of the test cases. The alert names are the rules' uids. The Loki rule is left out.
+The folder gets rules.json and a copy of the test cases. The alert names are the rules' uids. The Loki rules are left out.
 """
 import json
 import pathlib

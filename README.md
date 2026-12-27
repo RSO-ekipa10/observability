@@ -15,7 +15,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
-| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The ten alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The eleven alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the five NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same five components for a local run, with a demo service that makes logs, metrics and traces |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
@@ -150,17 +150,21 @@ What the stack does with them:
 
 ## Alerts
 
-Grafana's unified alerting evaluates ten provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
+Grafana's unified alerting evaluates eleven provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
 
 | Rule | Query | Fires when |
 |---|---|---|
 | **WithdrawalFailed in the logs** | Loki: `sum(count_over_time({namespace="prod", app="payments"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
+| **A service logs errors** | Loki: `sum by (app) (count_over_time({namespace="prod", app=~"tenants\|payments\|audit\|markets\|trading\|market-data\|market-maker\|payment-provider"} \| json level="level" \| level=~"error\|fatal\|50\|60" [5m]))` | a service wrote more than 10 lines of level error or fatal in the last 5 minutes, for 1 minute; no line is OK |
 | **A service answers with errors** | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
 
 `WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. When it settles such a payout it
 logs one `warn` line that starts with this name, and the first rule fires on it. Only the lines of payments count: trading reads the event too
 and names it in its logs at every start, when no payout has failed. The matching lines are also the last
 panel of the dashboard `Chance / Logs`, without waiting for the rule.
+
+The second rule also sees faults that no request shows, such as a scheduled job that keeps failing. What a service logs as `warn` and tries
+again, such as an event it cannot publish, does not count; the backlog and broker rules watch the broker's side. A few single errors stay quiet.
 
 Six more rules watch the broker, GraphQL and the creation of tenants, and two the request objective below (all Prometheus):
 
@@ -182,7 +186,7 @@ Grafana reads the rules only when it starts. So after a change of `rules.yaml`, 
 **Contact point.** One e-mail contact point `chance-alerts` with the addresses of `alerting.emailAddresses` (a placeholder, not a secret)
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
-Alerting > Alert rules (the compose demo shows both rules firing, see "Run locally"). **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
+Alerting > Alert rules (the compose demo shows the alerts for errors and withdrawals firing, see "Run locally"). **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
 add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (`deployments` turns them into keys of the
 Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
 in any values file.
@@ -238,8 +242,9 @@ without Kubernetes: `helm template observability helm -f helm/values-dev.yaml --
 
 ## One documented optimization based on the metrics
 
-The collected metrics are used to make something faster, and the gain is shown. This needs real traffic, so it
-is done after the first deploy and written into this section (what was measured, what changed, the measurement after). The method:
+The collected metrics are used to make something faster, and the gain is shown. The first one is done: the pages of the audit log's
+export are read in 1.2 to 1.4 s instead of 3.3 to 3.5 s, because each holds 500 entries instead of 100
+([audit #25](https://github.com/RSO-ekipa10/audit/pull/25), [audit-export #9](https://github.com/RSO-ekipa10/audit-export/pull/9)). The method for the next one:
 
 1. **Generate load.** A k6 (or `hey`) script against the gateway at a fixed rate (for example 20 requests a second for 10 minutes, two
    tenants), the same before and after. Note the start and end time.
@@ -254,8 +259,7 @@ is done after the first deploy and written into this section (what was measured,
    model, an HTTP call replaced by a local copy of the data, a connection pool size, a cache on a read route, or a request or limit that
    throttles the Pod (CPU throttling shows as a flat p95 under load).
 5. **Measure again** with the same load and the same range length; record the numbers and attach the two dashboard screenshots.
-6. **Write it here**: route, p95 and p99 before and after, the error share, the change, the commit. Until then this section is the
-   method only and the optimization is not done.
+6. **Write it here**: route, p95 and p99 before and after, the error share, the change, the commit.
 
 ## Load test
 
@@ -301,6 +305,21 @@ The buys spend the traders' credits (with the defaults about 18 at most) and app
 run loads the one small node: choose a quiet time, watch the dashboards `RED overview` and `RED of one service`, and stop it
 if Pods restart again and again.
 
+**Measured on AKS, 2026-12-27, 16:46 to 16:53**, with the defaults (10 users, one buy in 50 iterations): 3,530 requests, about
+8 a second over the whole run, none failed. Both thresholds hold. Durations as k6 sees them, so with the way from the computer to the cluster:
+
+| Route | Median | 95th percentile | Slowest |
+|---|---|---|---|
+| all | 37 ms | 44 ms | 1.01 s |
+| market list | 37 ms | 42 ms | 482 ms |
+| one market | 36 ms | 40 ms | 138 ms |
+| portfolio | 40 ms | 50 ms | 1.01 s |
+| quote | 37 ms | 41 ms | 817 ms |
+| buy | 51 ms | 58 ms | 59 ms |
+
+No Pod restarted. market-data used at most 64 % of the CPU it reserves; its autoscaler adds a Pod above 120 %, so it stayed at
+one. The run does not show where the platform's limit is: the rate limit above keeps one client address far under it.
+
 The image is pinned by tag and digest; `docker buildx imagetools inspect grafana/k6:<tag>` shows the digest of another one.
 
 ## Deploy
@@ -332,19 +351,17 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 
 ## Follow-ups and open questions
 
-1. **Not run in a cluster.** `helm template` and `kubeconform` pass; the first deploy is the first run in a cluster.
-2. **A network policy engine.** The NetworkPolicies of this chart do nothing without one (chosen at cluster creation); confirm which one the cluster has.
-3. **Grafana's e-mail.** Decide whether alerts go to an address (needs an SMTP server) or stay as visible alert state. **Open question for the team.**
+1. **The network policies.** The cluster runs Cilium, which enforces them. A service that starts to send traces also needs an egress rule of its own to the port 4318 here.
+2. **What the traces cost.** Tempo runs in the cluster; its memory and its disk use above are still estimates, because nobody has measured them there.
+3. **Alerts stay in Grafana.** They are visible as *Firing* and are not e-mailed; "To e-mail" under "Alerts" says what it would take.
 4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
 5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
 6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-7. **The bottom row of `RED overview`** (Traefik, Keycloak) has not been checked against a scrape in a cluster; look at it at the
-   first deploy.
+7. **The bottom row of `RED overview`** (Traefik, Keycloak): Prometheus scrapes both in the cluster; nobody has looked at the panels there yet.
 8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
-9. **Tempo has not run in a container or a cluster.** Its memory and its disk use above are estimates; measure both once the services send.
-10. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
+9. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
     after a start and later about once a minute. Harmless; it asks itself for compaction work.
-11. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
+10. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
     ([traefik/traefik#14602](https://github.com/traefik/traefik/issues/14602)). When they are switched on, the policy `tempo-traces` has to
     admit the namespace `gateway` too.
