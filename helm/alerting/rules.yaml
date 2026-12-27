@@ -444,3 +444,46 @@ groups:
               expression: B
               conditions:
                 - evaluator: {type: gt, params: [0]}
+
+      # Error lines of the services. They also come from work that answers no request, such as a scheduled job, which the rule on
+      # 5xx answers cannot see. Pino writes the level as a number or as a name.
+      - uid: chance-log-errors
+        title: A service logs errors
+        condition: C
+        for: 1m
+        # No matching line is the normal case: the query returns nothing, which is OK and not an error.
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.app }} wrote more than 10 error lines in the last 5 minutes'
+          description: Open the dashboard Chance / Logs, pick {{ $labels.app }} and read the lines of level error; a correlation id leads to the same request or event in the other services.
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: loki, uid: loki}
+              editorMode: code
+              queryType: instant
+              expr: sum by (app) (count_over_time({namespace="prod", app=~"tenants|payments|audit|markets|trading|market-data|market-maker|payment-provider"} | json level="level" | level=~"error|fatal|50|60" [5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [10]}

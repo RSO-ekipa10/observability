@@ -1,4 +1,4 @@
-# Prod: switches the NetworkPolicies on. Sizes are the defaults of values.yaml. Without a policy engine in the
-# cluster the objects do nothing (README, "Follow-ups").
+# Prod: switches the NetworkPolicies on. The cluster runs Cilium, which enforces them. Sizes are the
+# defaults of values.yaml.
 networkPolicy:
   enabled: true

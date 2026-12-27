@@ -25,7 +25,7 @@ grafana:
   # alerting/rules.yaml; chart-ci refuses another one. Grafana's chart takes annotations as they are, so the chart cannot
   # work it out itself.
   podAnnotations:
-    checksum/alerting: 56061afe7037368bdb162199ca2070cea37224e13a68f60b263049165dfe3012
+    checksum/alerting: fecfa8f81f71200580914832819cd42fca52d3e3237fac64296ea1f8756c5d0b
   # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the repository
   # deployments fills from the organization secret OBSERVABILITY_ENV. It is mounted as files that Grafana reads at start
   # ($__file{}), so the password is in no environment variable. __FILE variables do not work with the distroless image.
