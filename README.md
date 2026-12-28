@@ -15,7 +15,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
-| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The eleven alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The twenty alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the five NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same five components for a local run, with a demo service that makes logs, metrics and traces |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
@@ -106,7 +106,7 @@ Nothing in a service needs to know Loki, Prometheus or Fluent Bit. Only for trac
 | Logs | One JSON object per line on **stdout** (pino): `level`, `time`, `msg`, **`service`**, **`tenantId`** (where there is one), **`correlationId`**, **`trace_id`** (32 hex digits, in a request with a trace). A line that is not JSON (a stack trace) is kept as text. Nothing is written to a file |
 | Metrics | `GET /metrics` on **`METRICS_PORT` 9464**: prom-client 15 defaults plus `http_requests_total` (counter) and `http_request_duration_seconds` (histogram), labels `{method, route, status_code}`; the counter also has `tenant` |
 | Traces | **`OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo.monitoring:4318`**, OTLP over HTTP (`OTEL_EXPORTER_OTLP_PROTOCOL` `http/protobuf` or `http/json`; the SDK adds `/v1/traces` to the address). There is no gRPC port 4317. No tokens, SQL values or addresses in spans |
-| Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (nothing else to register) |
+| Discovery | Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port: "9464"`, `prometheus.io/path: "/metrics"` (and for the alert when it is down, its name in the list of `chance-service-down` in `helm/alerting/rules.yaml`) |
 | Network | The service chart's NetworkPolicy admits the namespace `monitoring` on the port named `metrics`. In the other direction only the namespace `prod` may send to Tempo, and only to port 4318; a service whose own policy limits egress has to allow the namespace `monitoring` on that port |
 
 **Who serves metrics.** All eight application services: audit, market-data, market-maker, markets, payment-provider, payments, tenants and
@@ -150,12 +150,13 @@ What the stack does with them:
 
 ## Alerts
 
-Grafana's unified alerting evaluates eleven provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
+Grafana's unified alerting evaluates twenty provisioned rules every minute ([`helm/alerting/rules.yaml`](helm/alerting/rules.yaml)):
 
 | Rule | Query | Fires when |
 |---|---|---|
 | **WithdrawalFailed in the logs** | Loki: `sum(count_over_time({namespace="prod", app="payments"} \|= "WithdrawalFailed" [5m]))` | at least one such line in the last 5 minutes, at once (`for: 0s`); no line is the normal case (no data counts as OK) |
 | **A service logs errors** | Loki: `sum by (app) (count_over_time({namespace="prod", app=~"tenants\|payments\|audit\|markets\|trading\|market-data\|market-maker\|payment-provider"} \| json level="level" \| level=~"error\|fatal\|50\|60" [5m]))` | a service wrote more than 10 lines of level error or fatal in the last 5 minutes, for 1 minute; no line is OK |
+| **Something needs a person** | Loki: `sum by (app) (count_over_time({namespace="prod"} \|= "needsPerson" \| json needsPerson="needsPerson" \| needsPerson="true" [1d]))` | one such line within a day, at once; no line is OK |
 | **A service answers with errors** | Prometheus: the 5xx share of `http_requests_total` per service over 5 minutes, for services that take more than 0.05 requests a second | above 5 % for 2 minutes |
 
 `WithdrawalFailed` is the event that payments publishes when a payout fails and the credits are refunded. When it settles such a payout it
@@ -166,12 +167,32 @@ panel of the dashboard `Chance / Logs`, without waiting for the rule.
 The second rule also sees faults that no request shows, such as a scheduled job that keeps failing. What a service logs as `warn` and tries
 again, such as an event it cannot publish, does not count; the backlog and broker rules watch the broker's side. A few single errors stay quiet.
 
-Six more rules watch the broker, GraphQL and the creation of tenants, and two the request objective below (all Prometheus):
+A line that asks for a person comes once and must not be one of those. A service marks it with **`needsPerson: true`**, for example payments
+when a failed deposit was paid after all. The alert stays for a day, also after somebody has dealt with it, and Loki deletes the
+line after three days. A line without the field is not found, whatever its text says.
+
+Eight rules look for something that is down, full or about to end (all Prometheus):
+
+| Rule | Fires when | What it means, and what to look at first |
+|---|---|---|
+| **A service is down** | for 10 minutes no Pod of a service on the rule's list answered the scrape, whether it fails, waits or was never made: the eight application services, `identity`, `traefik`, `cert-manager` and `fluent-bit` | its Pods, then its last log lines. **Not seen here**, because they serve no metrics or are not scraped: `web`, the gateway's token proxy, PostgreSQL (it has its own rule), Loki, Tempo and Grafana. A service removed on purpose has to leave the list |
+| **A Pod does not answer** | one Pod did not answer for 10 minutes while another of the same service does | the reason in `kubectl describe pod`: not ready, or it ends again and again |
+| **The database is down** | the container of PostgreSQL did not run for more than half of the last 5 minutes, for 10 minutes | the Pod `postgres-0` and its log. PostgreSQL serves no metrics, so one that runs and does not answer is not seen here |
+| **A disk is filling up** | a volume is more than 80 % full for 10 minutes | a PostgreSQL with a full disk stops and cannot start again: enlarge the claim before that |
+| **The disk of the backups is filling up** | the claim `postgres-backup` was more than 80 % full when it was last mounted, within 26 hours, at once | enlarge it or keep fewer dumps. The kubelet looks at the disks about once a minute, so a backup that takes less may not be measured |
+| **Events wait in an outbox** | the oldest unpublished event is older than 5 minutes (`outbox_oldest_event_age_seconds`), for 5 minutes | the broker, then the lines of the service. Only payments serves the series |
+| **A certificate is about to end** | fewer than 14 days are left, for an hour | cert-manager renews when 30 are left, so its renewal fails: `kubectl describe certificate` |
+| **A Pod restarts again and again** | its process started anew more than twice in 30 minutes | the reason of the last end (`kubectl describe pod`) and the lines before it (`kubectl logs --previous`). A Pod that ends before any scrape finds it has no start time to compare: it shows as a Pod, or a service, that does not answer |
+
+A start of the whole cluster stays quiet in these rules when the database runs within 6 minutes and the services within 9 (tried with
+made-up series); a slower one shows as down until it is up. The broker's rule below waits only 2 minutes.
+
+Six more watch the broker, GraphQL and the creation of tenants, and two the request objective below (all Prometheus):
 
 | Rule | Fires when | What it means, and what to look at first |
 |---|---|---|
 | **The broker is down** | the exporter's `nats_server_total_streams` is missing or its scrape fails (`up` is 0) for 2 minutes | events wait in the services' outboxes: the broker's Pod, then its log lines. It also fires while no broker is deployed |
-| **JetStream storage is filling up** | the streams hold more than 80 % of the storage limit for 5 minutes | at the limit every publish is refused: which stream is large, and its `max_age` |
+| **JetStream storage is filling up** | one stream holds more than 80 % of its own largest size, or all together more than 80 % of the store, for 5 minutes | a full stream refuses every new event of its service: what fills it, and its `max_age` |
 | **A consumer backlog keeps growing** | a durable consumer has more than 10 messages pending and the number rises (`deriv` over 10 minutes), for 10 minutes | a handler is too slow or keeps failing: redelivered messages, then that service's log lines |
 | **GraphQL answers internal errors** | `graphql_errors_total{code="internal_error"}` grew in the last 5 minutes | a bug or a failing dependency: the correlation id in `Chance / Logs`, in the log lines of market-data |
 | **Many tenants are being created** | more than 10 in an hour | for the platform admin: who creates them (log lines of tenants); creation can be paused |
@@ -351,17 +372,19 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 
 ## Follow-ups and open questions
 
-1. **The network policies.** The cluster runs Cilium, which enforces them. A service that starts to send traces also needs an egress rule of its own to the port 4318 here.
-2. **What the traces cost.** Tempo runs in the cluster; its memory and its disk use above are still estimates, because nobody has measured them there.
-3. **Alerts stay in Grafana.** They are visible as *Firing* and are not e-mailed; "To e-mail" under "Alerts" says what it would take.
-4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
+1. **A failed nightly backup of the database raises no alert.** No series says how a Job ended: that would take kube-state-metrics, or a
+   time of the last good backup served by the database. Until then look at the Jobs (`kubectl get jobs -n prod`).
+2. **The network policies.** The cluster runs Cilium, which enforces them. A service that starts to send traces also needs an egress rule of its own to the port 4318 here.
+3. **What the traces cost.** Tempo runs in the cluster; its memory and its disk use above are still estimates, because nobody has measured them there.
+4. **Alerts stay in Grafana.** They are visible as *Firing* and are not e-mailed; "To e-mail" under "Alerts" says what it would take.
+5. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
-5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
-6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-7. **The bottom row of `RED overview`** (Traefik, Keycloak): Prometheus scrapes both in the cluster; nobody has looked at the panels there yet.
-8. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
-9. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
+6. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
+7. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
+8. **The bottom row of `RED overview`** (Traefik, Keycloak): Prometheus scrapes both in the cluster; nobody has looked at the panels there yet.
+9. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
+10. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
     after a start and later about once a minute. Harmless; it asks itself for compaction work.
-10. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
+11. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
     ([traefik/traefik#14602](https://github.com/traefik/traefik/issues/14602)). When they are switched on, the policy `tempo-traces` has to
     admit the namespace `gateway` too.

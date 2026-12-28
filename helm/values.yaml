@@ -25,7 +25,7 @@ grafana:
   # alerting/rules.yaml; chart-ci refuses another one. Grafana's chart takes annotations as they are, so the chart cannot
   # work it out itself.
   podAnnotations:
-    checksum/alerting: fecfa8f81f71200580914832819cd42fca52d3e3237fac64296ea1f8756c5d0b
+    checksum/alerting: 47360213e5dcf592a590e06909bcec7f425ec9586d0168ead2cb9f753c8bd43f
   # The admin login comes from the Secret observability-env (keys admin-user and admin-password), which the repository
   # deployments fills from the organization secret OBSERVABILITY_ENV. It is mounted as files that Grafana reads at start
   # ($__file{}), so the password is in no environment variable. __FILE variables do not work with the distroless image.
@@ -171,17 +171,23 @@ prometheus:
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { memory: 384Mi }
-  # Three scrape jobs remain: Prometheus itself, every Pod annotated prometheus.io/scrape="true" (Fluent Bit, and the
-  # services on port 9464) and the nodes' cAdvisor cut down to four container series. The chart's other jobs are off.
+  # Four scrape jobs remain: Prometheus itself, every Pod annotated prometheus.io/scrape="true" (Fluent Bit, and the
+  # services on port 9464), the nodes' cAdvisor cut down to four container series and the kubelet cut down to how full the
+  # volumes are. The chart's other jobs are off.
   scrapeConfigs:
     kubernetes-api-servers: { enabled: false }
-    kubernetes-nodes: { enabled: false }
     kubernetes-service-endpoints: { enabled: false }
     kubernetes-service-endpoints-slow: { enabled: false }
     kubernetes-services: { enabled: false }
     kubernetes-pods-slow: { enabled: false }
     prometheus-pushgateway: { enabled: false }
     prometheus: { enabled: true }
+    kubernetes-nodes:
+      enabled: true
+      metric_relabel_configs:
+        - source_labels: [__name__]
+          action: keep
+          regex: kubelet_volume_stats_(available|capacity)_bytes
     kubernetes-nodes-cadvisor:
       enabled: true
       metric_relabel_configs:

@@ -105,6 +105,283 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, service: tenants}
 
+  - name: one stream near its own size, the store nearly empty
+    interval: 1m
+    input_series:
+      - {series: 'nats_stream_total_bytes{stream_name="TENANTS"}', values: "110x20"}
+      - {series: 'nats_stream_limit_bytes{stream_name="TENANTS"}', values: "128x20"}
+      - {series: 'nats_stream_total_bytes{stream_name="SMOKE"}', values: "50x20"}
+      - {series: 'nats_stream_limit_bytes{stream_name="SMOKE"}', values: "-1x20"}
+      - {series: 'nats_server_max_storage', values: "1000x20"}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: chance-jetstream-storage
+        exp_alerts:
+          - exp_labels: {severity: warning, service: nats, stream_name: TENANTS}
+
+  - name: services whose only Pod does not answer, that are gone, that never came up after days off, and one with a second Pod
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-data",pod="market-data-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-maker",pod="market-maker-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payment-provider",pod="payment-provider-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="tenants",pod="tenants-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="identity",pod="identity-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="gateway",service="traefik",pod="traefik-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="monitoring",service="fluent-bit",pod="fluent-bit-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payments",pod="a"}', values: "1x20 0x40"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="a"}', values: "1x20 0x40"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="b"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="audit",pod="a"}', values: "1x20 stale"}
+      - {series: 'up{job="kubernetes-pods",namespace="cert-manager",service="cert-manager",pod="a"}', values: "1x20 stale"}
+      - {series: 'up{job="kubernetes-pods",namespace="kube-system",service="other",pod="a"}', values: "0x60"}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: chance-service-down, exp_alerts: []}
+      - eval_time: 11m
+        alertname: chance-service-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: markets}
+      - {eval_time: 29m, alertname: chance-pod-down, exp_alerts: []}
+      - eval_time: 35m
+        alertname: chance-service-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: markets}
+          - exp_labels: {severity: critical, service: payments}
+          - exp_labels: {severity: critical, service: audit}
+          - exp_labels: {severity: critical, service: cert-manager}
+      - eval_time: 35m
+        alertname: chance-pod-down
+        exp_alerts:
+          - exp_labels: {severity: warning, service: trading, pod: a}
+
+  - name: no Kubernetes, as in compose.yaml
+    interval: 1m
+    input_series:
+      - {series: 'up{job="prometheus"}', values: "1x60"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-database-down, exp_alerts: []}
+
+  - name: a rollout, one service with a single Pod and one with two
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="audit",pod="audit-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-data",pod="market-data-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-maker",pod="market-maker-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="markets",pod="markets-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payment-provider",pod="payment-provider-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="tenants",pod="tenants-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="identity",pod="identity-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="gateway",service="traefik",pod="traefik-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="cert-manager",service="cert-manager",pod="cert-manager-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="monitoring",service="fluent-bit",pod="fluent-bit-1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payments",pod="old"}', values: "1x20 stale"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payments",pod="new"}', values: "_x22 0x2 1x35"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="old-a"}', values: "1x20 stale"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="old-b"}', values: "1x26 stale"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="new-a"}', values: "_x20 0x4 1x35"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="new-b"}', values: "_x26 0x4 1x29"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="postgres-0",container="postgres"}', values: "5x20 stale 5x38"}
+    alert_rule_test:
+      - {eval_time: 24m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 24m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 24m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 30m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 45m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 45m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 45m, alertname: chance-database-down, exp_alerts: []}
+
+  - name: the whole cluster starts after days off, the database after six minutes and the services after nine
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="audit",pod="audit-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-data",pod="market-data-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="market-maker",pod="market-maker-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="markets",pod="markets-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payment-provider",pod="payment-provider-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="payments",pod="payments-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="tenants",pod="tenants-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="gateway",service="traefik",pod="traefik-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="monitoring",service="fluent-bit",pod="fluent-bit-1"}', values: "0x8 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="a"}', values: "_x2 0x6 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="trading",pod="b"}', values: "_x4 0x8 1x46"}
+      - {series: 'up{job="kubernetes-pods",namespace="prod",service="identity",pod="a"}', values: "_x5 0x3 1x50"}
+      - {series: 'up{job="kubernetes-pods",namespace="cert-manager",service="cert-manager",pod="a"}', values: "_x1 1x58"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="postgres-0",container="postgres"}', values: "_x6 5x54"}
+      - {series: 'outbox_oldest_event_age_seconds{service="payments",pod="a"}', values: "_x9 400000x2 0x48"}
+      - {series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="gateway",name="gateway"}', values: "_x1 864000x20 7776000x37"}
+      - {series: 'process_start_time_seconds{job="kubernetes-pods",service="trading",pod="a"}', values: "_x3 100 _x1 200 _x2 300x50"}
+    alert_rule_test:
+      - {eval_time: 5m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 5m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 9m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 10m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 14m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 20m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-service-down, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-pod-down, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-database-down, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-restarts, exp_alerts: []}
+      - {eval_time: 50m, alertname: chance-disk-filling, exp_alerts: []}
+
+  - name: the database is away
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n2"}', values: "1x60"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="postgres-0",container="postgres"}', values: "5x10 stale"}
+    alert_rule_test:
+      - {eval_time: 19m, alertname: chance-database-down, exp_alerts: []}
+      - eval_time: 26m
+        alertname: chance-database-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: postgres}
+
+  - name: the database never starts
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+    alert_rule_test:
+      - {eval_time: 9m, alertname: chance-database-down, exp_alerts: []}
+      - eval_time: 11m
+        alertname: chance-database-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: postgres}
+
+  - name: the database starts and ends again and again
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="postgres-0",container="postgres"}', values: "5x10 stale _x3 5 stale _x3 5 stale _x3 5 stale _x3 5 stale _x3 5"}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: chance-database-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: postgres}
+
+  - name: the kubelet does not answer, so nothing is known of the database
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x10 0x30"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="postgres-0",container="postgres"}', values: "5x10 stale"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: chance-database-down, exp_alerts: []}
+
+  - name: one disk at 85 %, one at 60 %
+    interval: 1m
+    input_series:
+      - {series: 'kubelet_volume_stats_available_bytes{namespace="prod",persistentvolumeclaim="data-postgres-0",instance="n1"}', values: "15x30"}
+      - {series: 'kubelet_volume_stats_capacity_bytes{namespace="prod",persistentvolumeclaim="data-postgres-0",instance="n1"}', values: "100x30"}
+      - {series: 'kubelet_volume_stats_available_bytes{namespace="monitoring",persistentvolumeclaim="storage-loki-0",instance="n1"}', values: "40x30"}
+      - {series: 'kubelet_volume_stats_capacity_bytes{namespace="monitoring",persistentvolumeclaim="storage-loki-0",instance="n1"}', values: "100x30"}
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: chance-disk-filling
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, persistentvolumeclaim: data-postgres-0}
+
+  - name: the disk of the backups, mounted for two minutes a night, first at 60 % and then at 85 %
+    interval: 1m
+    input_series:
+      - {series: 'kubelet_volume_stats_available_bytes{namespace="prod",persistentvolumeclaim="postgres-backup",instance="n1"}', values: "_x10 40x2 stale _x1437 15x2 stale _x1500"}
+      - {series: 'kubelet_volume_stats_capacity_bytes{namespace="prod",persistentvolumeclaim="postgres-backup",instance="n1"}', values: "_x10 100x2 stale _x1437 100x2 stale _x1500"}
+    alert_rule_test:
+      - {eval_time: 11m, alertname: chance-backup-disk-filling, exp_alerts: []}
+      - {eval_time: 11m, alertname: chance-disk-filling, exp_alerts: []}
+      - {eval_time: 20h, alertname: chance-backup-disk-filling, exp_alerts: []}
+      - eval_time: 1453m
+        alertname: chance-backup-disk-filling
+        exp_alerts:
+          - exp_labels: {severity: critical, service: postgres}
+      - eval_time: 40h
+        alertname: chance-backup-disk-filling
+        exp_alerts:
+          - exp_labels: {severity: critical, service: postgres}
+      - {eval_time: 40h, alertname: chance-disk-filling, exp_alerts: []}
+
+  - name: an outbox that is stuck, and one that was only late after a night with the cluster off
+    interval: 1m
+    input_series:
+      - {series: 'outbox_oldest_event_age_seconds{service="payments",pod="a"}', values: "0x5 0+60x30"}
+      - {series: 'outbox_oldest_event_age_seconds{service="late",pod="a"}', values: "0x10 36000 36060 0x25"}
+    alert_rule_test:
+      - {eval_time: 12m, alertname: chance-outbox-stuck, exp_alerts: []}
+      - eval_time: 20m
+        alertname: chance-outbox-stuck
+        exp_alerts:
+          - exp_labels: {severity: warning, service: payments}
+
+  # Time starts at 0 here: 1209600 s are 14 days.
+  - name: certificates with ten and with sixty days left
+    interval: 5m
+    input_series:
+      - {series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="gateway",name="ends"}', values: "864000x30"}
+      - {series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="gateway",name="fresh"}', values: "5184000x30"}
+      - {series: 'certmanager_certificate_expiration_timestamp_seconds{namespace="gateway",name="renewed"}', values: "864000x5 7776000x25"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: chance-certificate-expiring, exp_alerts: []}
+      - eval_time: 2h
+        alertname: chance-certificate-expiring
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: gateway, name: ends}
+
+  - name: a Pod that keeps restarting, one that restarted once, and a rollout
+    interval: 1m
+    input_series:
+      - {series: 'process_start_time_seconds{job="kubernetes-pods",service="tenants",pod="loops"}', values: "100x5 stale 460x4 stale 820x4 stale 1300x20"}
+      - {series: 'process_start_time_seconds{job="kubernetes-pods",service="tenants",pod="once"}', values: "100x10 700x25"}
+      - {series: 'process_start_time_seconds{job="kubernetes-pods",service="web",pod="old"}', values: "100x10 stale"}
+      - {series: 'process_start_time_seconds{job="kubernetes-pods",service="web",pod="new"}', values: "_x10 700x25"}
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: chance-restarts
+        exp_alerts:
+          - exp_labels: {severity: warning, service: tenants, pod: loops}
+
   # The request objective. Counters grow by requests a minute; le="1.0" is how Prometheus stores Traefik's le="1".
 
   - name: no traffic
