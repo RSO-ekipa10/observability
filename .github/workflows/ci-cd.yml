@@ -47,8 +47,8 @@ jobs:
     permissions:
       contents: read
       id-token: write # not used here, but GitHub refuses the call without it: another job of the shared workflow asks
-    # Stays on @main until the shared workflow is tagged; then pin the commit SHA of that tag.
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
+    # The commit of a release tag, not @main: this workflow is handed the key that releases.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@8c414eeda0a36c58d34b67a104511c76c5ee4a15 # v1.9.3
     with:
       service: observability # doubles as the Helm release name, hence the Secret observability-env
       namespace: monitoring # as installed by the repository deployments

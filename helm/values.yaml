@@ -39,8 +39,8 @@ grafana:
   env:
     GF_SECURITY_ADMIN_USER: $__file{/etc/secrets/admin/admin-user}
     GF_SECURITY_ADMIN_PASSWORD: $__file{/etc/secrets/admin/admin-password}
-  # Measured in the demo: 371 MiB with the plugin preinstall off (419 to 440 MiB with it). The request sits below that,
-  # the limit leaves the margin, and the real figure is to be read off the cluster (README, "Sizing").
+  # Measured in the cluster: 331 MiB, at most 381 in 60 hours, with the plugin preinstall off. The request sits below that,
+  # the limit leaves the margin (README, "Sizing").
   resources:
     requests: { cpu: 50m, memory: 256Mi }
     limits: { memory: 512Mi }
@@ -149,12 +149,21 @@ prometheus:
       image:
         tag: v0.95.2
         digest: sha256:cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+      containerSecurityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
       resources:
         requests: { cpu: 5m, memory: 16Mi }
         limits: { memory: 32Mi }
   server:
     # Gives the Service prometheus-server:80, which the datasource and the smoke test address.
     fullnameOverride: prometheus-server
+    # The chart already runs both containers as user 65534; seccompProfile is added to its Pod settings.
+    securityContext:
+      seccompProfile: { type: RuntimeDefault }
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      capabilities: { drop: ["ALL"] }
     # Whichever comes first: three days or 1 GB (README, "Sizing").
     retention: 3d
     retentionSize: 1GB
@@ -167,7 +176,7 @@ prometheus:
     image:
       digest: sha256:9332054523223e2ddc18d8101799d54a4a8d823b030c53216f063a6c117773cd
       tag: v3.16.0
-    # The demo held 1 100 series in 50 MiB and about 4 000 are expected (README, "Sizing"), which this request covers.
+    # Measured in the cluster: 107 MiB, at most 159 in 60 hours (README, "Sizing").
     resources:
       requests: { cpu: 50m, memory: 96Mi }
       limits: { memory: 384Mi }
@@ -315,8 +324,8 @@ tempo:
       otlp:
         protocols:
           grpc: { endpoint: "" }
-    # Estimates from a run outside a container, to be measured on the cluster (README, "Sizing"). The Go soft limit is
-    # 85 % of the limit, like Loki's.
+    # Measured in the cluster: 68 MiB, at most 245 in 60 hours (README, "Sizing"). The Go soft limit is 85 % of the limit,
+    # like Loki's.
     resources:
       requests: { cpu: 50m, memory: 192Mi }
       limits: { memory: 512Mi }
@@ -371,6 +380,15 @@ fluent-bit:
     digest: sha256:c5542543523c9678398dd78d927c05e8425ec15b038f226b67b3b019b1a70845
   testFramework: { enabled: false }
   flush: 5
+  # Root only because the log files on the node belong to root. It owns them, so reading needs no capability. Everything it
+  # writes (position file, buffer) is under /var/log, which is mounted from the node.
+  podSecurityContext:
+    seccompProfile: { type: RuntimeDefault }
+  securityContext:
+    runAsUser: 0
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: { drop: ["ALL"] }
   # 16Mi is requested; 96Mi is the ceiling for a burst of lines.
   resources:
     requests: { cpu: 25m, memory: 16Mi }
@@ -512,7 +530,7 @@ fluent-bit:
 smokeTest:
   image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 
-# Whether the namespace limits who may connect. Off here; values-prod.yaml turns it on.
+# Whether the namespace limits who may connect, and where Loki, Tempo and Grafana may connect to. Off here; values-prod.yaml turns it on.
 networkPolicy: { enabled: false }
 
 # Recipients of the alerts, through an e-mail contact point. Until Grafana has an SMTP server (grafana.grafana.ini.smtp.enabled
