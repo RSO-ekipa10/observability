@@ -506,3 +506,43 @@ tests:
     alert_rule_test:
       - {eval_time: 340m, alertname: chance-budget-burn-fast, exp_alerts: []}
       - {eval_time: 340m, alertname: chance-budget-burn-slow, exp_alerts: []}
+
+  # The web app and the gateway's token check serve no metrics. One of the two Pods of the token check is enough.
+  - name: the web app is away, then the token check
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n2"}', values: "1x60"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="web-1",container="web"}', values: "5x10 stale"}
+      - {series: 'container_memory_working_set_bytes{namespace="gateway",pod="proxy-a",container="oauth2-proxy"}', values: "5x30 stale"}
+      - {series: 'container_memory_working_set_bytes{namespace="gateway",pod="proxy-b",container="oauth2-proxy"}', values: "5x10 stale"}
+    alert_rule_test:
+      - {eval_time: 19m, alertname: chance-unscraped-down, exp_alerts: []}
+      - eval_time: 26m
+        alertname: chance-unscraped-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: web}
+      - eval_time: 46m
+        alertname: chance-unscraped-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: web}
+          - exp_labels: {severity: critical, service: oauth2-proxy}
+
+  - name: the web app starts and ends again and again
+    interval: 1m
+    input_series:
+      - {series: 'up{job="kubernetes-nodes-cadvisor",instance="n1"}', values: "1x60"}
+      - {series: 'container_memory_working_set_bytes{namespace="prod",pod="web-1",container="web",id="a"}', values: "5x10 stale _x3 5 stale _x3 5 stale _x3 5 stale _x3 5 stale _x3 5"}
+      - {series: 'container_memory_working_set_bytes{namespace="gateway",pod="proxy-a",container="oauth2-proxy"}', values: "5x60"}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: chance-unscraped-down
+        exp_alerts:
+          - exp_labels: {severity: critical, service: web}
+
+  - name: the kubelet is not read, or there is no Kubernetes
+    interval: 1m
+    input_series:
+      - {series: 'up{service="nats"}', values: "1x60"}
+    alert_rule_test:
+      - {eval_time: 30m, alertname: chance-unscraped-down, exp_alerts: []}
