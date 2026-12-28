@@ -96,6 +96,7 @@ groups:
               conditions:
                 - evaluator: {type: gt, params: [0]}
 
+      # Every stream against its own largest size (-1 is none), and all of them against the store.
       - uid: chance-jetstream-storage
         title: JetStream storage is filling up
         condition: C
@@ -106,8 +107,8 @@ groups:
           severity: warning
           service: nats
         annotations:
-          summary: 'The streams use more than 80 % of the JetStream storage limit'
-          description: 'At the limit every publish is refused. See which stream is large (nats_stream_total_bytes) and check its max_age.'
+          summary: '{{ if $labels.stream_name }}The stream {{ $labels.stream_name }} is{{ else }}The streams together are{{ end }} more than 80 % full'
+          description: 'A full stream refuses every new event of its service, a full store those of all. See what fills it (nats_stream_total_bytes) and check its max_age.'
         data:
           - refId: A
             datasourceUid: prometheus
@@ -118,7 +119,7 @@ groups:
               editorMode: code
               instant: true
               range: false
-              expr: sum(nats_stream_total_bytes) / max(nats_server_max_storage)
+              expr: max by (stream_name) (nats_stream_total_bytes / (nats_stream_limit_bytes > 0)) or sum(nats_stream_total_bytes) / max(nats_server_max_storage)
           - refId: B
             datasourceUid: __expr__
             model:
@@ -394,6 +395,368 @@ groups:
               conditions:
                 - evaluator: {type: gt, params: [6]}
 
+      # Every service that serves metrics, by the app.kubernetes.io/name of its Pods. A list, because a Pod that waits for its image or was
+      # never made is no target, so nothing else would miss it. Ten minutes, so that a rollout and the start of the cluster stay
+      # quiet. The broker has its own rule above. The last line keeps the rule quiet where there is no Kubernetes (compose.yaml).
+      - uid: chance-service-down
+        title: A service is down
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No Pod of {{ $labels.service }} answers'
+          description: 'Look at its Pods (kubectl get pods -A), then at its last lines in Chance / Logs. Other services may only wait for the database: check that alert first.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: >-
+                (
+                  label_replace(vector(1), "service", "audit", "", "") or
+                  label_replace(vector(1), "service", "market-data", "", "") or
+                  label_replace(vector(1), "service", "market-maker", "", "") or
+                  label_replace(vector(1), "service", "markets", "", "") or
+                  label_replace(vector(1), "service", "payment-provider", "", "") or
+                  label_replace(vector(1), "service", "payments", "", "") or
+                  label_replace(vector(1), "service", "tenants", "", "") or
+                  label_replace(vector(1), "service", "trading", "", "") or
+                  label_replace(vector(1), "service", "identity", "", "") or
+                  label_replace(vector(1), "service", "traefik", "", "") or
+                  label_replace(vector(1), "service", "cert-manager", "", "") or
+                  label_replace(vector(1), "service", "fluent-bit", "", "")
+                )
+                unless on (service) (max by (service) (up{job="kubernetes-pods", namespace=~"prod|gateway|monitoring|cert-manager"}) == 1)
+                and on () group(up{job="kubernetes-nodes-cadvisor"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      # One Pod of a service that still has another. It also finds a Pod that ends before a scrape sees its start time, which the
+      # rule on restarts cannot. A new Pod of a rollout answers long before the ten minutes are over.
+      - uid: chance-pod-down
+        title: A Pod does not answer
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.pod }} has not answered for 10 minutes, another Pod of {{ $labels.service }} does'
+          description: 'kubectl describe pod shows why it is not ready or keeps ending, kubectl logs --previous the last lines before the end.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: max by (service, pod) (up{job="kubernetes-pods", namespace=~"prod|gateway|monitoring|cert-manager"} == bool 0) and on (service) (max by (service) (up{job="kubernetes-pods", namespace=~"prod|gateway|monitoring|cert-manager"}) == 1)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      # PostgreSQL has no metrics of its own. The kubelet reports the memory of a container only while it runs, so this is the share of the
+      # last five minutes without it, which also finds a server that starts and ends again and again. A server that runs and
+      # does not answer is not seen here. Ten minutes, because at the start of the cluster its disk may arrive late. When the kubelet itself is not read, the query has no result.
+      - uid: chance-database-down
+        title: The database is down
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: postgres
+        annotations:
+          summary: 'PostgreSQL does not run'
+          description: 'Every service and the login need it. Look at the Pod postgres-0 in prod and at its log; "No space left on device" means that its disk is full.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: 1 - (sum(count_over_time(container_memory_working_set_bytes{namespace="prod", pod="postgres-0", container="postgres"}[5m])) or vector(0)) / max(sum_over_time(up{job="kubernetes-nodes-cadvisor"}[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.5]}
+
+      # A PostgreSQL whose disk is full stops and cannot start again before somebody enlarges it; Tempo cannot delete old traces either.
+      - uid: chance-disk-filling
+        title: A disk is filling up
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The disk {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }} is more than 80 % full'
+          description: 'Enlarge the claim (the storage class allows it while it is in use) or find out what fills it, before it is full.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: 1 - max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes{persistentvolumeclaim!="postgres-backup"}) / max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{persistentvolumeclaim!="postgres-backup"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.8]}
+
+      # The kubelet reports this disk only while the nightly Job has it mounted, for minutes at most. So this is the last value of a
+      # day, at once.
+      - uid: chance-backup-disk-filling
+        title: The disk of the backups is filling up
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+          service: postgres
+        annotations:
+          summary: 'The disk of the nightly backups is more than 80 % full'
+          description: 'On a full disk the next backup fails. Enlarge the claim postgres-backup in prod or keep fewer dumps (backup.keep in the chart of the database).'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: 1 - max(last_over_time(kubelet_volume_stats_available_bytes{persistentvolumeclaim="postgres-backup"}[26h])) / max(last_over_time(kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="postgres-backup"}[26h]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0.8]}
+
+      # Age of the oldest event that is not published yet; 0 when none waits. After a night with the cluster off the age is large until
+      # the first publish, which the five minutes cover. Only payments has this series today.
+      - uid: chance-outbox-stuck
+        title: Events wait in an outbox
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'An event of {{ $labels.service }} has waited for more than 5 minutes to be published'
+          description: 'Other services do not hear of what happened, a paid deposit for example. Check the broker, then the lines of {{ $labels.service }} in Chance / Logs.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: max by (service) (outbox_oldest_event_age_seconds)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [300]}
+
+      # cert-manager renews a certificate of 90 days when 30 are left, so 14 mean that the renewal keeps failing. The value is the
+      # number of seconds past that line. The hour gives cert-manager time to renew after a longer time with the cluster off.
+      - uid: chance-certificate-expiring
+        title: A certificate is about to end
+        condition: C
+        for: 1h
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The certificate {{ $labels.name }} ends in less than 14 days and was not renewed'
+          description: 'Browsers refuse the platform after the end. kubectl describe certificate -A shows why the renewal fails.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: 14 * 86400 - (min by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds) - time())
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+
+      # The start time of a process changes with every restart. Three within half an hour; a rollout makes new Pods with a series of their own.
+      - uid: chance-restarts
+        title: A Pod restarts again and again
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.pod }} restarted more than twice in 30 minutes'
+          description: 'kubectl describe pod shows the reason of the last end (OOMKilled, a probe, an error), kubectl logs --previous the last lines before it.'
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              editorMode: code
+              instant: true
+              range: false
+              expr: max by (service, pod) (changes(process_start_time_seconds{job="kubernetes-pods"}[30m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [2]}
+
   # Logs: payments publishes WithdrawalFailed when a payout could not be made and the credits are refunded. payments
   # writes one warn line with the name then. Only its lines count: the services that read the event name it when they start
   # (README, "Alerts").
@@ -487,3 +850,45 @@ groups:
               expression: B
               conditions:
                 - evaluator: {type: gt, params: [10]}
+
+      # A service marks a line with needsPerson when it cannot decide or repair something by itself, such as money that may have been paid twice.
+      # It is written once, so one line is enough. It fires for a day: Loki deletes the line after three.
+      - uid: chance-needs-person
+        title: Something needs a person
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.app }} asks for a decision by a person'
+          description: 'Open the dashboard Chance / Logs, pick {{ $labels.app }}, search for needsPerson over the last day and read what the line asks for.'
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: {from: 86400, to: 0}
+            model:
+              refId: A
+              datasource: {type: loki, uid: loki}
+              editorMode: code
+              queryType: instant
+              expr: sum by (app) (count_over_time({namespace="prod"} |= "needsPerson" | json needsPerson="needsPerson" | needsPerson="true" [1d]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: reduce
+              expression: A
+              reducer: last
+              settings: {mode: dropNN}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [0]}
