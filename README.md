@@ -15,7 +15,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.yaml`](helm/values.yaml), [`values-dev.yaml`](helm/values-dev.yaml), [`values-prod.yaml`](helm/values-prod.yaml) | The settings, each with its reason in a comment |
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
-| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The twenty alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
+| [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The twenty-one alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
 | [`helm/templates/`](helm/templates/) | The two ConfigMaps, the six NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same five components for a local run, with a demo service that makes logs, metrics and traces |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
@@ -171,12 +171,13 @@ A line that asks for a person comes once and must not be one of those. A service
 when a failed deposit was paid after all. The alert stays for a day, also after somebody has dealt with it, and Loki deletes the
 line after three days. A line without the field is not found, whatever its text says.
 
-Eight rules look for something that is down, full or about to end (all Prometheus):
+Nine rules look for something that is down, full or about to end (all Prometheus):
 
 | Rule | Fires when | What it means, and what to look at first |
 |---|---|---|
-| **A service is down** | for 10 minutes no Pod of a service on the rule's list answered the scrape, whether it fails, waits or was never made: the eight application services, `identity`, `traefik`, `cert-manager` and `fluent-bit` | its Pods, then its last log lines. **Not seen here**, because they serve no metrics or are not scraped: `web`, the gateway's token proxy, PostgreSQL (it has its own rule), Loki, Tempo and Grafana. A service removed on purpose has to leave the list |
+| **A service is down** | for 10 minutes no Pod of a service on the rule's list answered the scrape, whether it fails, waits or was never made: the eight application services, `identity`, `traefik`, `cert-manager` and `fluent-bit` | its Pods, then its last log lines. **Not seen here**, because they serve no metrics or are not scraped: `web` and the gateway's token proxy (they have a rule of their own, below), PostgreSQL (so has it), Loki, Tempo and Grafana. A service removed on purpose has to leave the list |
 | **A Pod does not answer** | one Pod did not answer for 10 minutes while another of the same service does | the reason in `kubectl describe pod`: not ready, or it ends again and again |
+| **The web app or the token check is down** | the container of `web` or of the gateway's `oauth2-proxy` did not run for more than half of the last 5 minutes, for 10 minutes; of several Pods the one that ran longest counts | `kubectl describe pod` and the log in `prod` (`web`) or `gateway` (`gateway-oauth2-proxy`). Without the first no page loads, without the second every call of the API fails. One that runs and does not answer is not seen here |
 | **The database is down** | the container of PostgreSQL did not run for more than half of the last 5 minutes, for 10 minutes | the Pod `postgres-0` and its log. PostgreSQL serves no metrics, so one that runs and does not answer is not seen here |
 | **A disk is filling up** | a volume is more than 80 % full for 10 minutes | a PostgreSQL with a full disk stops and cannot start again: enlarge the claim before that |
 | **The disk of the backups is filling up** | the claim `postgres-backup` was more than 80 % full when it was last mounted, within 26 hours, at once | enlarge it or keep fewer dumps. The kubelet looks at the disks about once a minute, so a backup that takes less may not be measured |
