@@ -1,6 +1,8 @@
 {{- /*
-  Ingress rules only; egress stays open because Fluent Bit and Prometheus call the API server and Prometheus scrapes Pods
-  of other namespaces. From another namespace only the services in prod get in, and only to the port where Tempo takes
+  Who may connect to what, and at the end where Loki, Tempo and Grafana may connect to: their own namespace and DNS.
+  Egress of Prometheus and Fluent Bit stays open on purpose. Both call the API server and Prometheus reads the kubelets, and
+  Cilium matches neither the API server nor a node with an ipBlock, so a rule here would cut them off.
+  From another namespace only the services in prod get in, and only to the port where Tempo takes
   their traces. The one other client besides the stack itself is the smoke-test Pod of this release. kubectl port-forward is not filtered: it enters through the node's container runtime.
   The objects do nothing unless the cluster runs a policy engine.
 */ -}}
@@ -53,4 +55,31 @@ spec:
             {{- toYaml . | nindent 12 }}
         {{- end }}
 {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: stores-and-grafana-egress
+  labels:
+    {{- include "observability.labels" $ | nindent 4 }}
+spec:
+  policyTypes:
+    - Egress
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [loki, tempo, grafana]
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
 {{- end }}

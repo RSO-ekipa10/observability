@@ -222,4 +222,4 @@ jobs:
 
           # only prod turns the NetworkPolicies on
           variant=prod manifest="$RUNNER_TEMP/render/prod.yaml"
-          count_is '^kind: NetworkPolicy$' 5 "expected five NetworkPolicies"
+          count_is '^kind: NetworkPolicy$' 6 "expected six NetworkPolicies"

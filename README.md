@@ -16,7 +16,7 @@ honest, and runs the organization's shared pipeline.
 | [`helm/values.schema.json`](helm/values.schema.json) | Refuses a value that would break the contract of the stack |
 | [`helm/dashboards/`](helm/dashboards/) | Three dashboards: `red-overview.json`, `red-service.json`, `logs.json` (copied into the ConfigMap `chance-dashboards`) |
 | [`helm/alerting/rules.yaml`](helm/alerting/rules.yaml) | The twenty alert rules (copied into the ConfigMap `chance-alerting`, with the contact point and the policy of [`templates/alerting.yaml`](helm/templates/alerting.yaml)) |
-| [`helm/templates/`](helm/templates/) | The two ConfigMaps, the five NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
+| [`helm/templates/`](helm/templates/) | The two ConfigMaps, the six NetworkPolicies and the `helm test` smoke test ([`tests/smoke-test.yaml`](helm/templates/tests/smoke-test.yaml)) |
 | [`compose.yaml`](compose.yaml), [`demo/`](demo/) | The same five components for a local run, with a demo service that makes logs, metrics and traces |
 | [`scripts/`](scripts/) | `schema-refusals.sh` (the values schema must refuse 24 values), `alert-rules.py` (tries the alert queries with `promtool`), `gateway-log-check.py` (tries the masking of the gateway's log with the real Fluent Bit) and `cluster-chain-check.py` (turns the rendered Fluent Bit configuration into one that runs against a Loki, to try the labels) |
 | [`.github/`](.github/) | The pipeline (the shared workflow with `build-image: false`, plus the checks of this stack in [`chart-ci.yml`](.github/workflows/chart-ci.yml)) and CODEOWNERS |
@@ -36,9 +36,8 @@ Everything runs in the namespace `monitoring`.
 
 ## Sizing
 
-**The node** (ADR-039): one Standard_DS2_v2, 7 GiB. About 5.3 GiB is left for Pods after Kubernetes' own reservation
-(estimated with the AKS reserved-memory formula, 25 % of the first 4 GiB and 20 % of the next 4 GiB plus the eviction threshold;
-not read from the cluster, where ADR-039 has it measured).
+**The node** (ADR-039): one Standard_DS2_v2, 7 GiB. The machine reports 7,095,704 Ki and 2 CPUs, of which Pods may have
+5,158,296 Ki (4.9 GiB) and 1,900m (read in the cluster).
 
 **What is already there** (memory requests in the `helm/values.yaml` of the other repositories): identity (Keycloak) 768 Mi,
 market-data 128 Mi, audit, markets, trading, market-maker, payments, tenants and the broker 96 Mi each, payment-provider 64 Mi,
@@ -49,21 +48,22 @@ is an estimate.
 
 | Component | CPU request | Memory request | Memory limit | Disk | Why |
 |---|---|---|---|---|---|
-| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (on the node, in `/var/log`: a position file, and while Loki is away up to 100 MB of unsent chunks) | 21 MiB in use in the demo (which reads no files and has no Kubernetes filter, so the cluster's figure may differ); of a backlog at most 8 chunks (about 2 MB each) are held in memory; the limit allows a burst of lines |
-| Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 86 to 92 MiB in use in the demo at 4 lines a second; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
-| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 50 MiB in use in the demo with 1 100 series (15 s scrapes), about 4 000 are estimated for the services; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
-| Grafana | 50m | 256 Mi | 512 Mi | none | 371 MiB in use in the demo with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, which takes it to 419 to 440 MiB); more than the request, 140 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
-| Tempo | 50m | 192 Mi | 512 Mi | 2 GiB claim | **Estimate.** Version 3.1.2 run outside a container: 156 to 341 MiB in use with 16 spans a second, right after a load of about 800 spans a second; the Go soft limit is 85 % of the limit |
+| Fluent Bit (one Pod per node) | 25m | 16 Mi | 96 Mi | none (on the node, in `/var/log`: a position file, and while Loki is away up to 100 MB of unsent chunks) | 7 MiB in use, at most 10; of a backlog at most 8 chunks (about 2 MB each) are held in memory; the limit allows a burst of lines |
+| Loki | 50m | 128 Mi | 384 Mi | 2 GiB claim | 71 MiB in use, at most 205; the disk holds 22 MiB; a single binary at this volume; the 50 MB results cache is inside the process; the Go soft limit is 85 % of the limit |
+| Prometheus server (+ reloader) | 50m (+5m) | 96 Mi (+16 Mi) | 384 Mi (+32 Mi) | 2 GiB claim | 107 MiB in use, at most 159; the disk holds 26 MiB; 30 s scrapes, kept for 3 days or 1 GB, far below the claim |
+| Grafana | 50m | 256 Mi | 512 Mi | none | 331 MiB in use, at most 381, with the plugin preinstall disabled (Grafana 13 otherwise downloads 16 bundled plugins at start, about 60 MiB more in the demo); more than the request, 131 MiB under the limit; everything is provisioned and its sqlite file lives in an emptyDir |
+| Tempo | 50m | 192 Mi | 512 Mi | 2 GiB claim | 68 MiB in use, at most 245; the disk holds 76 MiB; outside the cluster 341 MiB right after a load of about 800 spans a second; the Go soft limit is 85 % of the limit |
 | **Sum** | 230m | **704 Mi** | 1 920 Mi | 6 GiB | |
 
-Total requests with what is already there: 1 680 + 512 + 704 = **2 896 Mi of about 5.3 GiB** (about 53 %), so the stack fits on one
+Total requests with what is already there: 1 680 + 512 + 704 = **2 896 Mi of 5 037 Mi** (about 57 %), so the stack fits on one
 node with room for the services' growth. The limits add up to more than that on purpose: a limit is a ceiling that costs nothing
-until used, and all of them are never reached together. The ADR estimates (Loki 256-600 Mi, Prometheus 256-512 Mi) were
-estimates too. The "in use" figures (except Tempo's) are `docker stats` of the local demo ([Run locally](#run-locally)) with the same memory limits, about
-five minutes after the start, 8 requests and 4 log lines a second; CPU was under 5 % of a core for each. The real use of every
-component is measured on the cluster (ADR-039), and a request here moves if it is far off.
+until used, and all of them are never reached together.
 
-**Log volume and the 72 hours** (estimated: the line sizes are guesses and the line count of the real services is not known):
+The figures in use were read in the cluster on 2026-12-28: the memory at that moment, the most within 60 hours, and the disks after
+three days, each 1,945 MiB large. The most is above the request for Loki, Prometheus, Grafana and Tempo, so on a full machine
+these four are among the first that Kubernetes ends.
+
+**Log volume and the 72 hours** (estimated, with guessed line sizes; after three days of ordinary use and one load test the disk held 22 MiB):
 a pino line with the agreed fields is about 300 to 500 bytes. Ordinary use is a few lines a second (about 1 GB a month
 uncompressed at 400 bytes and 1 line/s across all services). A load test of 200 requests a second for ten minutes writes 120 000 lines,
 about 48 MB; Loki compresses chunks several times over. Three days of the generous case (a load test a day plus ordinary use) are
@@ -71,10 +71,10 @@ well under 1 GiB of chunks, so the 2 GiB claim has more than twice the room it n
 a disk by size tier, so read the claim in the cost view, not from this number). Retention is `limits_config.retention_period: 72h`,
 enforced by Loki's compactor.
 
-**Trace volume** (estimated too): the demo's small spans took about 75 bytes each on disk. With 300 bytes for a real span and 10 spans a
+**Trace volume** (estimated too; after the same three days the disk held 76 MiB): the demo's small spans took about 75 bytes each on disk. With 300 bytes for a real span and 10 spans a
 request, the same load test writes 1.2 million spans, about 360 MB, so three of them in three days fit the 2 GiB claim about twice.
-Tempo has no limit by size, only the retention (`tempo.tempo.retention: 72h`) and a ceiling of 4 MB of spans a second; watch the claim
-when a load test runs longer: `kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary` shows how full it is. On a full claim Tempo cannot
+Tempo has no limit by size, only the retention (`tempo.tempo.retention: 72h`) and a ceiling of 4 MB of spans a second; an alert fires when
+the claim is more than 80 % full ("Alerts"). On a full claim Tempo cannot
 delete old traces either. Enlarge the claim, or delete it together with the Pod; the traces are lost then.
 
 ## Open Grafana
@@ -141,8 +141,8 @@ What the stack does with them:
 - **Prometheus labels**: the metric's own (`method`, `route`, `status_code`, and on the counter `tenant`) plus `service` (the Pod's chart name, set by
   the scrape job), `namespace` and `pod`. Queries group by `service`.
 - **Traefik and Keycloak** do not use the two names above. The bottom row of `RED overview` reads `traefik_entrypoint_requests_total`
-  and `traefik_entrypoint_request_duration_seconds` (the edge) and `http_server_requests_seconds_count` (the identity service). The
-  row ignores the `Service` and `Tenant` pickers, and the error-rate alert does not cover these two.
+  and `traefik_entrypoint_request_duration_seconds` (the edge) and `http_server_requests_seconds_count` (the identity service). Both have
+  data in the cluster. The row ignores the `Service` and `Tenant` pickers, and the error-rate alert does not cover these two.
 - **Cost of a label**: every new combination of label values is a new time series. `route` must be the matched route template,
   `tenant` the tenant id, `status_code` the number; never a URL, user id or market id.
   The histogram goes without `tenant`, because each tenant would repeat all of its buckets; durations are read per route for
@@ -208,7 +208,7 @@ Grafana reads the rules only when it starts. So after a change of `rules.yaml`, 
 and one notification policy: grouped by alert name and service, first notification after 30 s, repeated every 4 hours. Grafana has **no
 SMTP server configured** (`smtp.enabled: false`), so a notification cannot be sent, and an alert is visible as *Firing* under
 Alerting > Alert rules (the compose demo shows the alerts for errors and withdrawals firing, see "Run locally"). **To e-mail**: set `grafana.grafana.ini.smtp.enabled: true`, `host` and `from_address` in `values-prod.yaml`,
-add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (`deployments` turns them into keys of the
+give Grafana an egress rule to that server (the policy `stores-and-grafana-egress` allows only the own namespace and DNS), add `smtp-user=` and `smtp-password=` lines to the organization secret `OBSERVABILITY_ENV` (`deployments` turns them into keys of the
 Secret `observability-env`, which Grafana reads when they exist) and set the real addresses in `alerting.emailAddresses`. No credential is
 in any values file.
 
@@ -374,17 +374,19 @@ between majors. The pipeline fails when a vendored chart does not match `Chart.y
 
 1. **A failed nightly backup of the database raises no alert.** No series says how a Job ended: that would take kube-state-metrics, or a
    time of the last good backup served by the database. Until then look at the Jobs (`kubectl get jobs -n prod`).
-2. **The network policies.** The cluster runs Cilium, which enforces them. A service that starts to send traces also needs an egress rule of its own to the port 4318 here.
-3. **What the traces cost.** Tempo runs in the cluster; its memory and its disk use above are still estimates, because nobody has measured them there.
-4. **Alerts stay in Grafana.** They are visible as *Firing* and are not e-mailed; "To e-mail" under "Alerts" says what it would take.
-5. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
+2. **The network policies.** The cluster runs Cilium, which enforces them. Loki, Tempo and Grafana may connect only to their own
+   namespace and DNS. Prometheus and Fluent Bit may connect anywhere: they need the API server and the kubelets, which Cilium
+   does not match by address in a NetworkPolicy. A service that starts to send traces also needs an egress rule of its own to the port 4318 here.
+3. **Alerts stay in Grafana.** They are visible as *Firing* and are not e-mailed; "To e-mail" under "Alerts" says what it would take.
+4. **Loki's ClusterRole.** The Loki chart creates a ClusterRole with no rules and a ServiceAccount for a memcached that is switched off:
    harmless, noted so nobody searches for what they are for.
-6. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
-7. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
-8. **The bottom row of `RED overview`** (Traefik, Keycloak): Prometheus scrapes both in the cluster; nobody has looked at the panels there yet.
-9. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
-10. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
+5. **Fluent Bit runs as root** with `/var/log` mounted read-write: it must read the root-owned log files and keeps its position file and its buffer there.
+   It has no capabilities, no way to gain any and a read-only root file system; as the owner of the files root needs no more. Tried with
+   the real image: every line arrived once, also over the change from the older settings and while Loki was away.
+6. **The label `tenant`** is one stream per tenant per service: fine for a handful of tenants. With hundreds, move it to structured metadata.
+7. **No backup of the claims**, and no authentication between the components (the NetworkPolicy is the only control). Acceptable for logs, metrics and traces that live three days.
+8. **Tempo logs an error when it has nothing to do**: `error calling scheduler ... no jobs found`, two lines about every 15 seconds
     after a start and later about once a minute. Harmless; it asks itself for compaction work.
-11. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
+9. **The gateway's own traces are off**, because Traefik takes over a trace id from outside before anything can remove it
     ([traefik/traefik#14602](https://github.com/traefik/traefik/issues/14602)). When they are switched on, the policy `tempo-traces` has to
     admit the namespace `gateway` too.
