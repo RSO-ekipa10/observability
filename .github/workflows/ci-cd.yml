@@ -32,8 +32,9 @@ on:
 jobs:
   chart-rules:
     # This stack's own checks live in chart-ci.yml; its job id "test" makes the check name "chart-rules / test".
-    # A manual run only releases a commit main has already checked, so it skips them.
-    if: github.event_name != 'workflow_dispatch'
+    # A manual run on main only releases a commit main has already checked, so it skips them. On a branch they have to
+    # run: GitHub takes a skipped required check for a passed one.
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     permissions:
       contents: read
     uses: ./.github/workflows/chart-ci.yml
@@ -41,7 +42,7 @@ jobs:
   pipeline:
     # The job id "pipeline" plus the shared job "test" makes the check "pipeline / test" that the branch ruleset requires.
     # It waits for chart-rules, but only a push is gated on its result: a pull request runs both either way so both are
-    # reported, and a manual run has no chart-rules result at all.
+    # reported, and a manual run on main has no chart-rules result at all.
     needs: chart-rules
     if: ${{ !cancelled() && !(github.event_name == 'push' && needs.chart-rules.result != 'success') }}
     permissions:
