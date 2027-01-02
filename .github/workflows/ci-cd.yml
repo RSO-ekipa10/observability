@@ -32,8 +32,9 @@ on:
 jobs:
   chart-rules:
     # This stack's own checks live in chart-ci.yml; its job id "test" makes the check name "chart-rules / test".
-    # A manual run only releases a commit main has already checked, so it skips them.
-    if: github.event_name != 'workflow_dispatch'
+    # A manual run on main only releases a commit main has already checked, so it skips them. On a branch they have to
+    # run: GitHub takes a skipped required check for a passed one.
+    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main'
     permissions:
       contents: read
     uses: ./.github/workflows/chart-ci.yml
@@ -41,14 +42,14 @@ jobs:
   pipeline:
     # The job id "pipeline" plus the shared job "test" makes the check "pipeline / test" that the branch ruleset requires.
     # It waits for chart-rules, but only a push is gated on its result: a pull request runs both either way so both are
-    # reported, and a manual run has no chart-rules result at all.
+    # reported, and a manual run on main has no chart-rules result at all.
     needs: chart-rules
     if: ${{ !cancelled() && !(github.event_name == 'push' && needs.chart-rules.result != 'success') }}
     permissions:
       contents: read
       id-token: write # not used here, but GitHub refuses the call without it: another job of the shared workflow asks
-    # The commit of a release tag, not @main: this workflow is handed the key that releases.
-    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@8c414eeda0a36c58d34b67a104511c76c5ee4a15 # v1.9.3
+    # The commit of a release tag, moved by hand, not @main: this workflow is handed the key that releases.
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@f833bcf4706b6845801a10ab1cff415a00c01466 # v1.9.5
     with:
       service: observability # doubles as the Helm release name, hence the Secret observability-env
       namespace: monitoring # as installed by the repository deployments
